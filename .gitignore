@@ -1,0 +1,18 @@
+# Local MCP settings and credentials
+.mcp.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Runtime data and development caches
+state/
+*.sqlite
+*.sqlite-*
+*.log
+.venv/
+__pycache__/
+*.py[cod]
+node_modules/
+.DS_Store
