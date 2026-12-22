@@ -1,5 +1,6 @@
 # Local MCP settings and credentials
 .mcp.json
+config.toml
 .env
 .env.*
 !.env.example
