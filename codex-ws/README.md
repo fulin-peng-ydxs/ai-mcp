@@ -173,6 +173,24 @@ python3 control.py enable
 
 stop 设置持久停机标记，空闲时约 5 秒内退出，处理中的任务先完成，未确认结果保留。enable 解除标记，在下次调度或手动立即运行时启动。要完全停用还需暂停桌面端计划。status 以锁和队列为准，时间字段为 Unix 秒。
 
+## 本地模拟服务
+
+[模拟服务](examples/mock-server/server.py)和[调试页面](examples/mock-server/index.html)用于手动发送任务、查看回复和通信日志。服务仅监听本机，允许一个 MCP 客户端连接，最多在内存中保留 100 条任务记录。关闭服务后记录清空
+
+首次使用时，在 `codex-ws` 目录下准备 Python 环境。已有可用的 `.venv` 可跳过这一步
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+1. 在 macOS 双击[启动模拟服务.command](examples/mock-server/启动模拟服务.command)，或在 `codex-ws` 下运行 `.venv/bin/python -B examples/mock-server/server.py --open`，浏览器会打开[本地页面](http://127.0.0.1:1897/)
+2. 确认 MCP 的 `WS_URL` 指向 `ws://127.0.0.1:1897/ws`，运行「WebSocket 工作空间任务调度」。如果调度已经在等待此地址，等它自动重连即可
+3. 连接后可先预览 JSON。点击「发送任务」会触发真实聊天并可能消耗模型额度。收到回复后，模拟服务自动发送 ACK，点击「继续聊天」可复用会话 ID
+4. 在启动服务的终端按 Ctrl+C 停止模拟服务。仍在运行的 MCP 会继续尝试重连
+
+如果 1897 已被占用，可在 `codex-ws` 下运行 `./examples/mock-server/启动模拟服务.command --port 1898 --open`。按[配置说明](#在-codex-中配置)同步调整 `WS_URL` 的端口并重启 MCP 和调度。只传 `--port 1898` 可关闭自动打开浏览器的行为
+
 ## 验证
 
 ```sh
@@ -182,6 +200,6 @@ node test_dispatch.js
 
 强制接管测试仅使用临时目录和本机随机端口，通过 SIGSTOP 冻结测试启动的子进程。默认缩短心跳超时至 3 秒，保留 10 秒缓冲。使用 `TEST_DEFAULT_TIMEOUT=1 .venv/bin/python -B -m unittest -v test_takeover.TakeoverTest.test_frozen_process` 可实测默认 250 秒门槛。
 
-无其他服务占用 1897 且允许创建测试聊天时可执行 `.venv/bin/python demo.py`，待调度器连接后发送两条回环测试，确认返回相同的会话 ID。该测试会消耗少量模型额度。测试对端在完成或 10 分钟后退出。
+如需自动测试续聊，先停止占用 1897 的模拟服务，确认允许创建测试聊天后运行 [`.venv/bin/python demo.py`](demo.py)。调度器连接后，脚本会自动发送两条回环测试，确认返回相同的会话 ID。该测试会消耗少量模型额度。测试对端在完成或 10 分钟后退出
 
 实现入口为 [调度脚本](dispatch.js)、[MCP 服务](.codex-mcp/websocket/server.py) 及 [WebSocket 与持久化队列](.codex-mcp/websocket/bridge.py)。调度脚本由桌面端 functions.exec 加载，依赖当前版本桌面工具接口。更换版本后应再次验证。依赖隔离在 .venv 中。

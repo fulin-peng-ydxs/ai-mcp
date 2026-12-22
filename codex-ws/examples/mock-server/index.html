@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex · 消息模拟器</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--text:#1c2434;--muted:#657087;--line:#e2e5ee;--soft:#f6f7fb;--accent:#5748d8;--green:#087657;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6fa;color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;background:none;font-weight:550;white-space:nowrap}
+button:hover{background:#efedff;color:var(--accent)}
+button:disabled{cursor:not-allowed;opacity:.54}
+button:focus-visible,summary:focus-visible{outline:3px solid #b0a8ff}
+svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.wrap{margin:auto;width:min(1400px,94vw)}
+.row,header .wrap,.brand,.actions,.tabs,.status,.meta{display:flex;align-items:center;gap:10px}
+.row,header .wrap{justify-content:space-between}
+header .wrap{min-height:72px;gap:16px}
+.logo{width:35px;height:35px;border-radius:10px;background:#222436;display:grid;place-items:center;color:#fff}
+.logo svg{width:24px;height:24px}
+.brand{font-size:17px;font-weight:600;white-space:nowrap;letter-spacing:.1px}
+.brand strong{font-size:21px;letter-spacing:-.65px}
+.divider{width:1px;height:19px;background:#d7dbe4;margin:0 4px}
+.status{font-size:13px;gap:18px}
+code,.mono,pre{font:13px/1.6 var(--mono)}
+.status code,.muted{color:var(--muted)}
+#state{display:flex;align-items:center;gap:8px;font-size:13px;color:#906012;font-weight:550}
+#state:before{content:"";width:8px;height:8px;border-radius:100%;background:#e09a27;box-shadow:0 0 0 4px #fff3d9}
+#state.on{color:var(--green)}
+#state.on:before{background:#14ad79;box-shadow:0 0 0 4px #dff8ef}
+main{display:grid;grid-template-columns:minmax(360px,36%) minmax(0,1fr);gap:20px;padding:24px 0;height:calc(100dvh - 73px);min-height:697px}
+section{display:flex;flex-direction:column;min-width:0;background:#fff;border:1px solid #dfe3ec;border-radius:15px;box-shadow:0 2px 4px #26295204;overflow:hidden}
+.head{padding:0 22px;min-height:60px;border-bottom:1px solid var(--line)}
+h1,h2,h3,p,pre{margin:0}
+h1,h2{font-size:16px;font-weight:650;display:flex;align-items:center;gap:9px}
+h1 svg{color:var(--accent)}
+.tip,.small,small{font-size:12px;color:var(--muted);font-weight:400}
+.tip{display:flex;align-items:center;gap:6px}
+.tip svg{width:15px;color:var(--green)}
+form{display:flex;flex-direction:column;gap:15px;padding:20px 22px 22px;flex:1;overflow:auto}
+label,.label{font-size:13px;font-weight:600;display:block;margin:0 0 6px}
+label small{margin-left:6px}
+input,select,textarea{border:1px solid #d5dae5;border-radius:8px;outline:none;padding:9px 11px;width:100%;min-width:0;background:white;transition:border-color .15s}
+input,select{height:40px}
+input:focus,select:focus,textarea:focus{border-color:#8175e8;box-shadow:0 0 0 3px #eeeaff}
+input::placeholder,textarea::placeholder{color:#858fa3}
+.field{position:relative;min-width:0}
+.field button{position:absolute;right:5px;top:4px;padding:7px;color:var(--muted)}
+.field input{padding-right:43px}
+.pair{display:grid;grid-template-columns:minmax(0,1.23fr) minmax(0,1fr);gap:14px}
+.message{display:flex;flex-direction:column;flex:1;min-height:146px}
+.message .row{margin-bottom:7px}
+.message label{margin:0}
+.textBtn{font-size:12px;color:var(--accent);padding:2px 5px}
+textarea{line-height:1.7;resize:vertical;flex:1;min-height:88px;padding:12px}
+#bytes{align-self:flex-end;margin-top:5px}
+.actions button{height:44px}
+.bordered{border:1px solid #d5dae5}
+.primary,.primary:hover{background:var(--accent);color:white;flex:1;font-weight:600}
+.primary:not(:disabled):hover{background:#483ac7}
+kbd{font:12px var(--mono);color:#e5e1ff;margin-left:5px}
+.tabs{height:60px;gap:22px}
+.tab{height:100%;border-radius:0;border-bottom:2px solid transparent;padding:2px 1px 0;background:none;color:var(--muted);font-weight:600;font-size:14px}
+.tab:hover{background:none}
+.tab[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+#count{background:#f0effb;color:var(--accent);font-size:12px;min-width:20px;border-radius:6px;padding:0 5px}
+#feed{flex:1;overflow:auto;min-height:0;overflow-wrap:anywhere;padding:0 22px}
+#feed:has(.empty){display:grid;place-items:center}
+.empty{text-align:center;color:var(--muted);margin:auto;padding:42px 0}
+.empty h2{display:block;font-size:17px;color:var(--text);margin:12px auto 6px}
+.empty p{max-width:365px;line-height:1.8;font-size:13px;margin:auto}
+.art{width:250px;max-width:100%;height:auto}
+footer{border-top:1px solid var(--line);padding:12px 20px;background:#fcfcfe}
+article{padding:19px 0}
+article+article,details+details{border-top:1px solid var(--line)}
+.meta{flex-wrap:wrap;gap:8px;min-width:0}
+.meta code{overflow-wrap:anywhere}
+.badge{font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px;background:#fff4d9;color:#945615}
+.ok{background:#def8ef;color:var(--green)}
+.error{background:#fff0ee;color:#b0392d}
+.ask,pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto}
+.ask{padding:12px 14px;border-radius:9px;background:var(--soft);margin:12px 0}
+.answer{font-family:inherit;font-size:14px;line-height:1.8;margin:10px 0}
+.taskActions{flex-wrap:wrap;justify-content:flex-end;display:flex;gap:12px;margin-top:10px}
+details{padding:13px 0}
+summary{cursor:pointer;font:13px/1.7 var(--mono);overflow-wrap:anywhere}
+summary b{display:inline-block;min-width:100px;color:var(--accent);margin:0 8px}
+summary .in{color:var(--green)}
+details pre,dialog pre{margin:10px 0;padding:15px;border-radius:8px;background:var(--soft)}
+dialog{color:var(--text);border:none;border-radius:15px;width:min(580px,92vw);padding:22px}
+dialog::backdrop{background:#13182e55}
+#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#242638;color:white;box-shadow:0 6px 24px #0002;border-radius:9px;padding:12px 18px;width:max-content;max-width:92vw;z-index:5;overflow-wrap:anywhere}
+#offline{background:#fff8db;padding:12px 20px;text-align:center}
+a{color:var(--accent)}
+[hidden]{display:none!important}
+@media(max-height:775px){main{padding:14px 0;min-height:640px}form{gap:11px;padding:15px 18px}.head,.tabs{min-height:50px;height:50px}}
+@media(max-width:830px){main{grid-template-columns:1fr;height:auto;min-height:0;padding:14px 0;gap:14px}.wrap{width:94%}.head{padding:0 16px}form{padding:18px 16px}header .wrap{flex-wrap:wrap;gap:6px;padding:13px 0}.status code,kbd{display:none}.brand,.brand strong{font-size:16px}.brand{gap:7px}.tabs{gap:14px}#feed{max-height:70vh;min-height:315px;padding:0 16px}footer{padding:10px 16px}.tip{font-size:11px}.art{width:210px}}
+@media(max-width:420px){.logo{width:29px;height:29px}.divider{display:none}.brand,.brand strong{font-size:15px}.tab{font-size:13px}.tip svg{display:none}#state{font-size:12px}.actions button{padding-inline:9px}.tabs{gap:10px}.pair{gap:10px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6"/><path stroke="#b8aeff" d="M12 18h7"/></svg></span><strong>Codex</strong><span class="divider"></span>消息模拟器</div>
+  <div class="status"><code id="addr">ws://127.0.0.1:1897/ws</code><span id="state" role="status">正在连接</span></div>
+</div></header>
+<div id="offline" hidden>请先双击同目录的「启动模拟服务.command」，然后打开 <a href="http://127.0.0.1:1897/">本地模拟器</a>。</div>
+<main class="wrap">
+<section>
+  <div class="head row"><h1><svg viewBox="0 0 24 24"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m17 3 4 4-10 10-5 1 1-5zM15 5l4 4"/></svg>发送任务</h1><button class="textBtn" id="reset">重置表单</button></div>
+  <form id="form" autocomplete="off">
+    <div><label for="id">任务 ID</label><div class="field"><input class="mono" id="id" maxlength="96" pattern="[a-zA-Z0-9_.:\-]{1,96}" required title="仅支持字母、数字、下划线、冒号、点和连字符"><button type="button" id="regen" title="生成新 ID" aria-label="生成新 ID"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5"/></svg></button></div></div>
+    <div><label for="workspace">工作空间<small>可选</small></label><input id="workspace" placeholder="本机项目绝对路径，留空使用无项目聊天"></div>
+    <div><label for="threadId">会话 ID<small>可选</small></label><input id="threadId" placeholder="留空新建会话，填入 ID 继续聊天"></div>
+    <div class="pair">
+      <div><label for="model">模型</label><input id="model" list="models" placeholder="Codex 默认"><datalist id="models"><option value="gpt-6.3-astra"></datalist></div>
+      <div><label for="thinking">推理等级</label><select id="thinking"><option value="">自动</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option><option>ultra</option></select></div>
+    </div>
+    <div class="message"><div class="row"><label for="prompt">消息内容</label><button type="button" id="sample" class="textBtn">填入示例</button></div>
+      <textarea required id="prompt" placeholder="输入要原样发给 Codex 的任务…" rows="4">这是一次连接测试。请只回复「PONG」，无需读取或修改文件。</textarea>
+      <small id="bytes"></small>
+    </div>
+    <div class="actions"><button class="bordered" id="preview" type="button"><svg viewBox="0 0 24 24"><path d="M9 4H7v6l-3 2 3 2v6h2M15 4h2v6l3 2-3 2v6h-2"/></svg>预览 JSON</button>
+    <button class="primary" type="submit" id="send" disabled><svg viewBox="0 0 24 24"><path d="m21 3-7 18-4-8-8-4zM10 13 21 3"/></svg>发送任务 <kbd>⌘ ↵</kbd></button></div>
+  </form>
+</section>
+<section id="results">
+  <div class="head row"><div class="tabs"><button id="tasksTab" class="tab" aria-pressed="true">任务记录 <span id="count">0</span></button><button id="logsTab" class="tab" aria-pressed="false">通信日志</button></div>
+  <span class="tip" title="收到本页提交的任务结果后，服务端自动发送 ACK"><svg viewBox="0 0 24 24"><path d="m2 12 5 5L17 7m-6 8 2 2 9-10"/></svg>自动 ACK</span></div>
+  <div id="feed"></div>
+  <footer class="row"><small id="stats">尚未发送任务</small><small>记录仅保留至服务关闭</small></footer>
+</section>
+</main>
+<template id="empty">
+ <div class="empty">
+ <svg class="art" viewBox="0 0 280 118" aria-hidden="true">
+ <defs><pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r=".9" fill="#d2d6e5" stroke="none"/></pattern></defs>
+ <rect x="5" y="4" width="270" height="110" rx="40" stroke="none" fill="url(#dots)"/>
+ <path d="M78 49h124M78 69h124" stroke="#a29ae9" stroke-dasharray="3 5"/>
+ <g stroke="#6659d9" stroke-width="2"><path d="m145 44 5 5-5 5m-9 10-5 5 5 5"/></g>
+ <rect x="28" y="31" width="63" height="63" rx="16" fill="#e6e3ff" stroke="none"/>
+ <rect x="28" y="25" width="63" height="63" rx="16" stroke="#978dee" fill="#f6f5ff"/>
+ <g stroke="#6558cf" stroke-width="2.2"><rect x="42" y="41" width="35" height="13" rx="4"/><rect x="42" y="59" width="35" height="13" rx="4"/><path d="M49 47h1m-1 19h1m10-19h10M60 66h10"/></g>
+ <rect x="189" y="31" width="63" height="63" rx="16" fill="#dee0ee" stroke="none"/>
+ <rect x="189" y="25" width="63" height="63" rx="16" stroke="#9ba6bf" fill="#fff"/>
+ <g stroke="#36405a" stroke-width="2.4"><path d="m205 46 11 10-11 10m14 0h15"/></g>
+ </svg>
+ <h2></h2><p></p>
+ </div>
+</template>
+<dialog id="dialog"><div class="row"><h2>发送内容</h2><button id="close" aria-label="关闭">✕</button></div><pre id="json"></pre><button class="bordered" id="copy">复制 JSON</button></dialog>
+<div id="notice" role="status" hidden></div>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const form = $('form'), feed = $('feed')
+const fields = ['workspace','threadId','model','thinking']
+const nowId = () => 'demo-' + crypto.randomUUID().slice(0,12)
+let socket, online = false, tab = 'tasks', timer, pending = ''
+const jobs = new Map()
+const logs = []
+const pretty = value => JSON.stringify(value,null,2)
+const time = s => s.substring(11,19)
+function note(text) {
+  $('notice').textContent = text
+  $('notice').hidden = false
+  clearTimeout(timer)
+  timer = setTimeout(() => $('notice').hidden = true,4500)
+}
+function node(tag, cls, text) {
+  const el = document.createElement(tag)
+  if (cls) el.className = cls
+  if (text != null) el.textContent = text
+  return el
+}
+function action(label, callback) {
+  const b = node('button','textBtn',label)
+  b.onclick = callback
+  return b
+}
+async function copy(text,button) {
+  try {
+    await navigator.clipboard.writeText(text)
+    const label = button.textContent
+    button.textContent = '已复制'
+    setTimeout(()=> button.textContent = label,1400)
+  } catch { note('无法访问剪贴板，请手动选择内容复制。') }
+}
+function task() {
+  const obj = {type:'task',id:$('id').value,prompt:$('prompt').value}
+  for (const key of fields) {
+    const value = $(key).value.trim()
+    if (value) obj[key] = value
+  }
+  return obj
+}
+function check() {
+  const t = task()
+  const bytes = new TextEncoder().encode(t.prompt).length
+  $('bytes').textContent = bytes.toLocaleString('en-US') + ' / 65,536 字节'
+  $('bytes').className = bytes > 65536 ? 'error' : ''
+  $('prompt').setCustomValidity(!t.prompt.trim() ? '请输入消息内容' : bytes > 65536 ? '消息超过字节上限' : '')
+  $('workspace').setCustomValidity(t.workspace && (!t.workspace.startsWith('/') || t.workspace.split('/').includes('..')) ? '请填写项目绝对路径' : '')
+  $('threadId').setCustomValidity(t.threadId && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(t.threadId) ? '请输入完整的会话 UUID' : '')
+  $('model').setCustomValidity(t.model && !/^[A-Za-z0-9._-]{1,96}$/.test(t.model) ? '请检查模型名称' : '')
+  $('id').setCustomValidity(jobs.has(t.id) ? '此任务 ID 已存在，请生成新 ID' : '')
+  $('send').disabled = !online || !!pending
+}
+function useThread(job) {
+  $('id').value = nowId()
+  for (const field of fields) $(field).value = job.task[field] || ''
+  $('threadId').value = job.result.threadId
+  $('prompt').value = ''
+  check()
+  $('prompt').focus()
+  note('已填入会话 ID，下一条消息将发到原会话。')
+}
+function card(job) {
+  const {task:t,result:r,ack,accepted,created,error} = job
+  const el = node('article')
+  const meta = node('div','meta')
+  const state = error || (r && !r.ok) ? '失败' : r ? '已完成' : accepted ? '已受理' : '等待受理'
+  meta.append(node('code','',t.id),node('span','badge '+(state==='失败'?'error':r?'ok':''),state),
+              node('small','',time(created)),node('small','',ack?'ACK 已发送':''))
+  el.append(meta,node('div','ask',t.prompt))
+  if (error || (r && !r.ok)) el.append(node('pre','ask error',error || r.error || '执行失败'))
+  if (r?.ok) {
+    const head = node('div','row')
+    head.append(node('strong','','Codex'),node('small','',Array.from(r.output).length.toLocaleString('en-US')+' 字符'))
+    el.append(head,node('pre','answer',r.output))
+  }
+  if (r?.threadId) el.append(node('div','small mono','会话 '+r.threadId))
+  const buttons = node('div','taskActions')
+  if (r?.ok) buttons.append(action('复制回复',e=>copy(r.output,e.currentTarget)))
+  if (r?.threadId) buttons.append(action('复制会话 ID',e=>copy(r.threadId,e.currentTarget)),
+                                 action('继续聊天',()=>useThread(job)))
+  el.append(buttons)
+  return el
+}
+function line(event) {
+  const p = event.data
+  const incoming = p.type !== 'task' && p.type !== 'ack'
+  const el = node('details')
+  const title = node('summary')
+  title.append(node('span','muted',time(event.time)),node('b',incoming?'in':'',(incoming?'← ':'→ ')+p.type),document.createTextNode(p.id))
+  el.append(title,node('pre','',pretty(p)),action('复制 JSON',e=>copy(pretty(p),e.currentTarget)))
+  return el
+}
+function paint() {
+  $('tasksTab').setAttribute('aria-pressed',String(tab==='tasks'))
+  $('logsTab').setAttribute('aria-pressed',String(tab==='logs'))
+  $('count').textContent = jobs.size
+  const all = Array.from(jobs.values())
+  const finished = all.filter(j=>j.result || j.error).length
+  $('stats').textContent = jobs.size ? '已结束 '+finished+'  ·  等待中 '+(jobs.size-finished) : '尚未发送任务'
+  if (!jobs.size) {
+    const empty = $('empty').content.cloneNode(true)
+    empty.querySelector('h2').textContent = online ? (tab==='tasks'?'发送第一条消息':'等待通信记录') : '等待 Codex 连接'
+    empty.querySelector('p').textContent = online ? (tab==='tasks'?'直接发送预填的测试消息，查看 Codex 的回复。':'发送后可在这里展开查看每一条 JSON 消息。') : ($('offline').hidden ? '请在 Codex 计划任务中运行「WebSocket 工作空间任务调度」。连接后即可发送。':'请启动本地模拟服务。')
+    feed.replaceChildren(empty)
+    return
+  }
+  if (tab==='tasks') feed.replaceChildren(...all.reverse().map(card))
+  else {
+    const open = new Set([...feed.querySelectorAll('details[open]')].map(el=>el.firstChild.textContent))
+    const rows = [...logs].reverse().map(line)
+    for(const row of rows) row.open = open.has(row.firstChild.textContent)
+    feed.replaceChildren(...rows)
+  }
+}
+function setStatus(ok, label) {
+  online = ok
+  $('state').textContent = label || (ok ? 'Codex 已连接' : '等待 Codex')
+  $('state').className = ok ? 'on' : ''
+  check()
+  if (!jobs.size) paint()
+}
+function add(event) {
+  const p = event.data
+  if (p.type === 'task') {
+    jobs.set(p.id,{task:p,created:event.time})
+    if (pending === p.id) {
+      pending = ''
+      if ($('id').value === p.id) $('id').value = nowId()
+      tab = 'tasks'
+      feed.scrollTop = 0
+      if (matchMedia('(max-width:830px)').matches) $('results').scrollIntoView({block:'start'})
+    }
+  }
+  const job = jobs.get(p.id)
+  if (!job) return
+  if (p.type === 'error') job.error = p.error
+  else job[p.type] = p
+  logs.push(event)
+}
+function connect() {
+  socket = new WebSocket('ws://'+location.host+'/panel')
+  socket.onmessage = e => {
+    const msg = JSON.parse(e.data)
+    if (msg.type === 'snapshot') {
+      jobs.clear()
+      logs.length = 0
+      for (const event of msg.events.sort((a,b)=>a.time.localeCompare(b.time))) add(event)
+      setStatus(msg.online)
+    } else if (msg.type === 'status') {
+      setStatus(msg.online)
+      return
+    } else if (msg.type === 'notice') {
+      pending = ''
+      note(msg.message)
+    } else if (msg.type === 'packet') add(msg)
+    else if (msg.type === 'forget') {
+      jobs.delete(msg.id)
+      for (let i=logs.length-1;i>=0;i--) if (logs[i].data.id === msg.id) logs.splice(i,1)
+    }
+    check()
+    paint()
+  }
+  socket.onclose = () => {
+    if (pending) note('连接中断，请先核对任务记录，避免重复发送。')
+    pending = ''
+    setStatus(false,'服务重连中')
+    $('offline').hidden = false
+    setTimeout(connect,2000)
+  }
+  socket.onopen = () => $('offline').hidden = true
+}
+form.oninput = check
+form.onsubmit = e => {
+  e.preventDefault()
+  check()
+  if (!form.reportValidity() || !online || pending || socket.readyState !== WebSocket.OPEN) return
+  const t = task()
+  pending = t.id
+  socket.send(JSON.stringify(t))
+  check()
+}
+$('prompt').onkeydown = e => {
+  if ((e.metaKey || e.ctrlKey) && e.key==='Enter' && !e.isComposing) {
+    e.preventDefault()
+    form.requestSubmit()
+  }
+}
+$('reset').onclick = () => { form.reset(); $('id').value = nowId(); check() }
+$('sample').onclick = () => { $('prompt').value = $('prompt').defaultValue; check() }
+$('regen').onclick = () => { $('id').value = nowId(); check() }
+$('preview').onclick = () => { $('json').textContent = pretty(task()); $('dialog').showModal() }
+$('close').onclick = () => $('dialog').close()
+$('copy').onclick = e => copy($('json').textContent,e.currentTarget)
+$('tasksTab').onclick = () => { tab='tasks'; paint() }
+$('logsTab').onclick = () => { tab='logs'; paint() }
+$('id').value = nowId()
+check()
+paint()
+if (location.protocol==='http:') {
+  $('addr').textContent = 'ws://'+location.host+'/ws'
+  connect()
+} else {
+  $('offline').hidden = false
+  setStatus(false,'请启动服务')
+}
+</script>
+</body>
+</html>
