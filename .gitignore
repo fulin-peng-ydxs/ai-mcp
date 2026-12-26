@@ -17,3 +17,10 @@ __pycache__/
 *.py[cod]
 node_modules/
 .DS_Store
+
+# Local database profiles, credentials and generated artifacts
+/config/
+/secrets/
+target/
+/database-mcp/config/
+/database-mcp/secrets/

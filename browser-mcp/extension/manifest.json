@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "浏览器只读助手 · 本机 MCP",
+  "description": "通过浏览器当前登录状态读取已配置站点，仅支持适配器声明的只读工具。",
+  "version": "2.0.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs6/Hv7Z+Se82W6bnNbJjWLyfxuIoOwVzSjuek2x80ehusoruKYzdUFg2hNt8mNov4iZPbLHQpCE5ozyVfKN6Gx6F1JSWF2yNApwKkI2ezOWyKX3eMCdx45rAeP8rGZKGRvET3t8CrC2U4q3sL+6uQeOx6IhMuZpr5yXToB4Z+d0gxxlXWAMFwXiKe5LcQblkEdI1G5fZjxNdIj/pNgF6OzLOPy39OM+rDmnJdnTEiKseJzvluoYF3p8ejjQb40DCFE8dVBPmiOnmE0HFGya4TNsYFoMKKl2oxa8Ut/nCJQ2anWn0En0qjP3vglE1r4lrR4HlouMip6g2O6z4aqgNQwIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "浏览器只读助手 · 点击重连"
+  },
+  "host_permissions": [
+    "https://www.yuque.com/*"
+  ]
+}
