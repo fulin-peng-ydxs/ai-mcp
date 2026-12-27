@@ -39,7 +39,7 @@ function range(source,id,html=false) {
   const head=heads[index];
   let next=index+1;
   while(next<heads.length && heads[next].level>head.level) next++;
-  return {...head,end:heads[next]?.start??end,children:next-index-1,
+  return {...head,end:heads[next]?.start??end,children:heads.slice(index+1,next),
     outline:heads.map(h=>[h.id,h.level])};
 }
 
@@ -48,16 +48,56 @@ export function readSection(content,id) {
   return content.slice(start,end);
 }
 
-export function editSection(lake,html,args,addition) {
+// If a replacement only names existing code blocks and removes headings, retain
+// the editor's card settings and the anchors of surviving headings.
+function matchCodeSection(lake,html,a,b,items) {
+  if(!items?.some(item=>item.type==='code' && item.name) ||
+     !items.every(item=>item.type==='heading' || item.type==='code')) return;
+  const originals=[];
+  let index=0,cursor=a.body;
+  const card=/<card\b[^<>]*><\/card>/y;
+  for(let i=0;cursor<a.end;) {
+    const item=items[index];
+    const head=a.children[i];
+    if(head?.start===cursor) {
+      const raw=lake.slice(cursor,head.body);
+      cursor=head.body;
+      const other=b.children[i++];
+      if(item?.type!=='heading' || item.level!==head.level) continue;
+      const label=raw.match(/^<h[1-6][^<>]*>(?:<span[^<>]*>)?([^<>]*)(?:<\/span>)?<\/h[1-6]>$/)?.[1];
+      if(label!==item.text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')) continue;
+      originals[index++]={lake:raw,html:html.slice(other.start,other.body)};
+      continue;
+    }
+    card.lastIndex=cursor;
+    const match=card.exec(lake);
+    if(!match || item?.type!=='code' || !/\sname="codeblock"/.test(match[0])) return;
+    const payload=/\svalue="data:([^"]+)"/.exec(match[0])?.[1];
+    if(!payload) return;
+    let value;
+    try {value=JSON.parse(decodeURIComponent(payload));} catch {return;}
+    if(value?.mode!==item.language || value.code!==item.code) return;
+    value.name=item.name??'';
+    const encoded=encodeURIComponent(JSON.stringify(value));
+    const id=/\sid="([\w-]+)"/.exec(match[0])?.[1]??value.id;
+    originals[index++]={lake:match[0].replace('data:'+payload,'data:'+encoded),
+      id:typeof id==='string' && /^[\w-]+$/.test(id)?id:undefined};
+    cursor=card.lastIndex;
+  }
+  if(index===items.length && cursor===a.end) return originals;
+}
+
+export function editSection(lake,html,args,render) {
   const {section_id:id,section_action:action,include_subsections:include}=args;
   const a=range(lake,id),b=range(html,id,true);
   check(JSON.stringify(a.outline)===JSON.stringify(b.outline),'invalid_section');
   if(['replace','delete'].includes(action)) {
-    check(!a.children || include,'has_children');
+    check(!a.children.length || include,'has_children');
   }
   if(['replace','append'].includes(action)) {
     check(!args.blocks?.some(item=>item.type==='heading' && item.level<=a.level),'invalid_section');
   }
+  const addition=render(action==='replace'?matchCodeSection(lake,html,a,b,args.blocks):undefined);
   function splice(source,section,fragment) {
     const {start,body,end}=section;
     switch(action) {

@@ -16,7 +16,8 @@ export const blocks=list({oneOf:[
   block('paragraph',{text:text(16000),bold:{type:'boolean'},italic:{type:'boolean'}},['text']),
   block('paragraph',{runs:list(run,256)},['runs']),
   block('heading',{level:integer(1,6),text:text(256)},['level','text']),
-  block('code',{language:text(40,'^[a-zA-Z0-9_+#.-]+$'),code:text(64000)},['language','code']),
+  block('code',{name:{...text(256,'^[^\\r\\n\\t\\u2028\\u2029]+$'),description:'语雀代码块名称，显示在代码块工具栏中'},
+    language:text(40,'^[a-zA-Z0-9_+#.-]+$'),code:text(64000)},['language','code']),
   block('table',{rows:list(list(cell,24),100)},['rows']),
   block('image',{...imageProps,src:text(4096,'^https://.+$')},['src']),
   block('image',{...imageProps,file:{...text(160),description:'state/images/ 内的 PNG 或 JPEG 文件名'}},['file']),
@@ -68,7 +69,7 @@ export async function inspectBlocks(items) {
   const summary=[];
   let size=0,images=0,cells=0;
   for(const b of items) {
-    const strings=b.runs?.map(r=>r.text)??b.rows?.flat()??[b.text,b.code,b.alt].filter(s=>s!==undefined);
+    const strings=b.runs?.map(r=>r.text)??b.rows?.flat()??[b.text,b.code,b.alt,b.name].filter(s=>s!==undefined);
     for(const value of strings) {
       check(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff]/u.test(value),'bad_request');
       if(b.type!=='code') check(singleLine(value),'bad_request');
@@ -97,7 +98,8 @@ export async function inspectBlocks(items) {
       const info=b.src ? {src:imageURL(b.src)} : await imageInfo(b.data);
       summary.push({type:b.type,alt:b.alt,displayWidth:b.width,...info});
     } else if(b.type==='code') {
-      summary.push({type:b.type,language:b.language,chars:b.code.length,sha256:await hex(new TextEncoder().encode(b.code))});
+      summary.push({type:b.type,language:b.language,...(b.name && {name:b.name}),
+        chars:b.code.length,sha256:await hex(new TextEncoder().encode(b.code))});
     } else {
       summary.push({...b,text:b.text.slice(0,256),chars:b.text.length});
     }
@@ -111,12 +113,12 @@ const attr=s=>escape(s).replaceAll('"','&quot;');
 const id=()=> 'u'+crypto.randomUUID().replaceAll('-','').slice(0,16);
 
 // Produce both representations from the same sequence of nodes and IDs.
-export function renderBlocks(items,summary,urls=[]) {
+export function renderBlocks(items,summary,urls=[],originals=[]) {
   const ids=[];
   function render(lake) {
     let cursor=0;
-    function identity() {
-      if(lake) ids.push(id());
+    function identity(existing) {
+      if(lake) ids.push(existing??id());
       const key=ids[cursor++];
       return (lake?' data-lake-id="'+key+'"':'')+' id="'+key+'"';
     }
@@ -137,13 +139,18 @@ export function renderBlocks(items,summary,urls=[]) {
         encodeURIComponent(JSON.stringify(value))+'"'+node+'></card>';
     }
     return items.map((b,i)=>{
-      if(b.type==='heading') return paragraph('h'+b.level,b.text);
+      const original=originals[i];
+      if(b.type==='heading') {
+        if(original) return lake?original.lake:original.html;
+        return paragraph('h'+b.level,b.text);
+      }
       if(b.type==='paragraph') return paragraph('p',b.text,b.bold,b.italic,b.runs);
       if(b.type==='code') {
-        const node=identity();
-        if(lake) return card('block','codeblock',{mode:b.language,code:b.code,hideToolbar:false},node);
+        const node=identity(original?.id);
+        if(lake && original) return original.lake;
+        if(lake) return card('block','codeblock',{mode:b.language,code:b.code,name:b.name,hideToolbar:false},node);
         return '<pre'+node+' class="ne-codeblock language-'+attr(b.language)+'" data-language="'+attr(b.language)+
-          '"><code>'+escape(b.code)+'</code></pre>';
+          '"'+(b.name?' data-name="'+attr(b.name)+'"':'')+'><code>'+escape(b.code)+'</code></pre>';
       }
       if(b.type==='table') {
         const cols=b.rows[0].length, width=Math.max(100,Math.floor(640/cols));

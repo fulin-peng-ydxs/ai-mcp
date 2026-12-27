@@ -1,15 +1,13 @@
 """Extract readable text without rendering any external resources."""
 import base64
-import json
 import os
 from pathlib import Path
 import stat
 import re
 from html.parser import HTMLParser
-from urllib.parse import unquote
 
 from . import yuque_receipts
-from .yuque_markdown import markdown, parse, structure
+from .yuque_markdown import card, markdown, parse, structure
 
 
 IMAGES = Path(__file__).resolve().parents[1] / "state/images"
@@ -91,12 +89,10 @@ class Reader(HTMLParser):
             attr = dict(attrs)
             name = attr.get("name")
             if name == "codeblock":
-                raw = attr.get("value") or ""
-                try:
-                    info = json.loads(unquote(raw.removeprefix("data:")))
-                except (ValueError, RecursionError):
-                    info = None
-                if isinstance(info, dict) and isinstance(info.get("code"), str):
+                info = card(attr)
+                if info["type"] == "code":
+                    if info.get("name"):
+                        self.parts.append("\n" + info["name"])
                     self.parts.extend(["\n", chr(96) * 3, "\n", info["code"], "\n", chr(96) * 3, "\n"])
                     return
             label = {"image": "图片", "file": "附件", "codeblock": "代码块"}.get(name, "富文本卡片")

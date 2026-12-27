@@ -364,6 +364,13 @@
                         "code"
                       ]
                     },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^[^\\r\\n\\t\\u2028\\u2029]+$",
+                      "description": "语雀代码块名称，显示在代码块工具栏中"
+                    },
                     "language": {
                       "type": "string",
                       "minLength": 1,
@@ -706,6 +713,13 @@
                       "enum": [
                         "code"
                       ]
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^[^\\r\\n\\t\\u2028\\u2029]+$",
+                      "description": "语雀代码块名称，显示在代码块工具栏中"
                     },
                     "language": {
                       "type": "string",

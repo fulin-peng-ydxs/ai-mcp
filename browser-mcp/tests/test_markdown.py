@@ -48,6 +48,27 @@ class Formats(unittest.TestCase):
         self.assertIn("**保留** [link](https://example.org/)", md)
         self.assertEqual(parse(md)[2]["code"], "  " + TICKS + "\nx & y")
 
+    def test_code_names_round_trip(self):
+        name = '类名 "A" & <B> ' + TICKS + '\\path'
+        for title in (name, "", None, 7):
+            payload = quote(json.dumps(dict(mode="java", code="x\n\ty", name=title)))
+            data = dict(format="lake", content=f'<card name="codeblock" value="data:{payload}"></card>')
+            rich = present("get_doc", data.copy(), dict(output="rich"))["blocks"][0]
+            md = present("get_doc", data.copy(), dict(output="markdown"))["markdown"]
+            block = parse(md)[0]
+            self.assertEqual(block["code"], "x\n\ty")
+            for result in (rich, block):
+                self.assertEqual(result.get("name"), name if title == name else None)
+
+    def test_invalid_code_names(self):
+        client = Adapter("yuque", "me")
+        for title in ("", " ", 3, "a\nb", "a\tb", "x"*257):
+            for arg in (dict(blocks=[dict(type="code", language="java", code="x", name=title)]),
+                        dict(markdown=f"{TICKS}java name={json.dumps(title)}\nx\n{TICKS}")):
+                with patch("adapter.browser") as browser:
+                    self.assertTrue(client.call("create_doc", dict(book_id=7, title="T", **arg))["isError"])
+                    browser.assert_not_called()
+
     def test_invalid_inputs_do_not_reach_browser(self):
         client = Adapter("yuque", "me")
         for item in [dict(markdown="A", text="B"), dict(markdown=TICKS+"java\nopen"),

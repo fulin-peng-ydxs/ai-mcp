@@ -236,3 +236,40 @@ test('reject external images and insecure link payloads before writing',async()=
   assert.equal(s.opened,0);
   assert.equal(s.operations.length,0);
 });
+
+test('code names are previewed, bound to the request and escaped in both formats',async()=>{
+  const s=setup();
+  const name='类 "A" <B> & </code>';
+  const item={...blocks[4],name};
+  for(const invalid of ['',' ','a\nb','x'.repeat(257),false,'a\u0001']) {
+    assert.equal((await s.run({...target,blocks:[{...item,name:invalid}]})).error,'bad_request');
+  }
+  const plan=await s.run({...target,blocks:[item]});
+  assert.equal(plan.data.blocks[0].name,name);
+  const submit={...target,dry_run:false,preview_id:plan.data.preview_id};
+  assert.equal((await s.run({...submit,blocks:[{...item,name:'other'}]})).error,'preview_expired');
+  assert.equal((await s.run({...submit,blocks:[item]})).data.verified,true);
+  assert.ok(s.doc.body.includes('data-name="类 &quot;A&quot; &lt;B&gt; &amp; &lt;/code&gt;"'));
+  const value=JSON.parse(decodeURIComponent(s.doc.content.match(/value="data:([^"]+)"/)[1]));
+  assert.equal(value.name,name);
+  assert.equal(value.code,item.code);
+});
+
+test('naming existing code preserves anchors, settings, code and adjacent sections',async()=>{
+  const title='<h3 id="demo">Demo</h3>',group='<h4 id="group"><span id="label">group</span></h4>';
+  const next='<h2 id="next">Next</h2><p>unchanged</p>';
+  const value={id:'abc',mode:'java',code:blocks[4].code,theme:'Light',collapsed:true,name:''};
+  const card=v=>'<card type="inline" name="codeblock" value="data:'+encodeURIComponent(JSON.stringify(v))+'"></card>';
+  const before=title+group+'<h5 id="class">Test</h5>'+card(value)+next;
+  const doc={body_asl:before,body:'<div class="lake-content">'+before+'</div>'};
+  const args={section_id:'demo',section_action:'replace',include_subsections:true,
+    blocks:[{type:'heading',level:4,text:'group'},{...blocks[4],name:'Test'}]};
+  const after=compose(doc,args);
+  assert.equal(after.body_asl,title+group+card({...value,name:'Test'})+next);
+  assert.ok(after.body_html.includes(group) && after.body_html.includes('data-name="Test"'));
+  assert.ok(!after.body_html.includes('<h5'));
+  assert.ok(after.body_html.includes('<pre id="abc"'));
+  args.blocks[1].code='new code';
+  const changed=compose(doc,args);
+  assert.ok(changed.body_asl.includes('new%20code') && !changed.body_asl.includes('collapsed'));
+});

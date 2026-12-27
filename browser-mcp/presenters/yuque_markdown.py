@@ -58,17 +58,23 @@ def parse(markdown):
             continue
         if len(blocks) >= 128:
             raise ValueError("too_large")
-        fence = re.fullmatch(r"(\x60{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)", line)
+        fence = re.fullmatch(r'(\x60{3,}|~{3,})(?:\s*([a-zA-Z0-9_+#.-]+))?(?:[ \t]+name=(".*"))?', line)
         heading = re.fullmatch(r"(#{1,6})\s+(.+)", line)
         image = re.fullmatch(r"!\[(.*?)\]\((.+)\)", line)
         if fence:
             first = index
-            marker, language = fence.groups()
+            marker, language, name = fence.groups()
             while index < len(lines) and lines[index].strip() != marker:
                 index += 1
             if index == len(lines) or index == first:
                 raise ValueError("bad_request")
-            blocks.append(dict(type="code", language=language or "text", code="\n".join(lines[first:index])))
+            block = dict(type="code", language=language or "text", code="\n".join(lines[first:index]))
+            if name:
+                try:
+                    block["name"] = json.loads(name)
+                except ValueError:
+                    raise ValueError("bad_request") from None
+            blocks.append(block)
             index += 1
         elif line.startswith((TICK * 3, "~~~")):
             raise ValueError("bad_request")
@@ -112,7 +118,10 @@ def card(attrs):
         value = None
     if isinstance(value, dict):
         if name == "codeblock" and isinstance(value.get("code"), str):
-            return dict(type="code", language=value.get("mode") or "text", code=value["code"])
+            block = dict(type="code", language=value.get("mode") or "text", code=value["code"])
+            if isinstance(value.get("name"), str) and value["name"].strip():
+                block["name"] = value["name"]
+            return block
         if name == "image" and isinstance(value.get("src"), str):
             return dict(type="image", **{k: value[k] for k in ("src", "alt", "width", "height")
                                         if k in value})
@@ -197,7 +206,11 @@ def markdown(node, plain=False):
             code = "".join(markdown(c, True) for c in node["children"])
         size = max([2] + [len(m[0]) for m in re.finditer(r"\x60+", code)])
         fence = TICK * (size + 1)
-        return fence + str(node.get("language") or attrs.get("data-language") or "") + "\n" + code + "\n" + fence
+        language = str(node.get("language") or attrs.get("data-language") or "")
+        name = node.get("name") or attrs.get("data-name")
+        if name:
+            language += " name=" + json.dumps(name, ensure_ascii=False).replace(TICK, r"\u0060")
+        return fence + language + "\n" + code + "\n" + fence
     if kind == "image":
         src = node.get("src") or attrs.get("src") or ""
         if not isinstance(src, str):

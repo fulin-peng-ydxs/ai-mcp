@@ -90,11 +90,11 @@ export function compose(doc,args,summary,urls) {
   const {old_text:old,text,blocks}=args;
   const lake=doc?.body_asl??lakeStart;
   const html=doc?.body??htmlStart+'</div>';
-  const rich=blocks?renderBlocks(blocks,summary,urls):null;
   if(args.section_id) {
-    const addition=rich??(text && renderBlocks(text.split('\n').map(line=>({type:'paragraph',text:line}))));
-    return editSection(lake,html,args,addition);
+    const items=blocks??text?.split('\n').map(line=>({type:'paragraph',text:line}));
+    return editSection(lake,html,args,originals=>items && renderBlocks(items,summary,urls,originals));
   }
+  const rich=blocks?renderBlocks(blocks,summary,urls):null;
   if(old) return {
     body_asl:replaceOne(lake,old,text,rich?.lake),
     body_html:replaceOne(html,old,text,rich?.html,true)

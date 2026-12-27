@@ -77,13 +77,15 @@
     {"type": "heading", "level": 2, "text": "奶酪披萨"},
     {"type": "paragraph", "text": "口味与实现类", "bold": true},
     {"type": "table", "rows": [["输入", "实现类"], ["cheese", "CheesePizza"]]},
-    {"type": "code", "language": "java", "code": "Pizza p = SimpleFactory.createPizza2(\"cheese\");"},
+    {"type": "code", "name": "OrderPizza", "language": "java", "code": "Pizza p = SimpleFactory.createPizza2(\"cheese\");"},
     {"type": "image", "file": "pizza.png", "alt": "源码目录", "width": 350}
   ]
 }
 ```
 
 标题级别为 1 至 6。普通段落可设 `bold` 和 `italic`。表格各行等宽，首行为表头，单元格用字符串。代码块保留缩进和换行。详细长度和数量限制见[块定义](../../extension/yuque-blocks.mjs)
+
+代码块的可选字段 `name` 对应语雀工具栏中的代码块名称，限单行、最多 256 个字符。`rich` 读取时返回已填写的名称。Markdown 围栏可在语言后加 `name="OrderPizza"`，名称按 JSON 字符串转义
 
 图片支持 PNG 和 JPEG，每次最多 6 张、合计 2 MiB。将已授权的图片复制到 `~/ai-mcp/browser-mcp/state/images/`，目录不存在时以 `0700` 创建。`file` 仅传文件名，也可改用 `data` 传不带前缀的标准 Base64，或用 `src` 复用语雀托管的 HTTPS 图片。预览至提交期间保持文件不变
 

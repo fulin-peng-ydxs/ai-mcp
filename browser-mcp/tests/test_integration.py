@@ -168,7 +168,7 @@ class MultiSystem(unittest.TestCase):
         proc = self.launch(dict(enabled=False))
         config = self.root / "state/adapters.json"
         config.write_text(json.dumps({"yuque": dict(enabled=True, owner="reader", write_tools=["update_doc"])}))
-        blocks = [dict(type="heading", level=2, text="Test"), dict(type="code", language="java", code="a < b;")]
+        blocks = [dict(type="heading", level=2, text="Test"), dict(type="code", name="OrderPizza", language="java", code="a < b;")]
         args = dict(book_id=7, doc_id=9, slug="note", blocks=blocks)
         # Large preview crosses the Native Messaging frame limit, with no real site access.
         pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -186,6 +186,10 @@ class MultiSystem(unittest.TestCase):
         current = call(proc, "yuque_get_doc", book_id=7, doc_id=9, slug="note")
         self.assertIn("## Test", current["text"])
         self.assertIn("a < b;", current["text"])
+        self.assertIn("OrderPizza", current["text"])
+        self.assertEqual(preview["blocks"][1]["name"], "OrderPizza")
+        rich = call(proc, "yuque_get_doc", book_id=7, doc_id=9, slug="note", output="rich")
+        self.assertEqual(rich["blocks"][-1]["name"], "OrderPizza")
 
     def test_disabled_and_offline(self):
         proc = self.launch(dict(enabled=False))
