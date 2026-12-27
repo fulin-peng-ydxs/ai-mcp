@@ -33,23 +33,16 @@ def load(path):
     return json.loads(path.read_text(), object_pairs_hook=unique)
 
 
-def save(path, data, previous=None):
+def save(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not path.parent.is_symlink() and not path.parent.parent.is_symlink(), "Do not use symlinks")
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w",delete=False) as out:
-        temp=Path(out.name)
-        json.dump(data,out,ensure_ascii=False,indent=2)
+    # Only create new profiles. A concurrent creator must never be overwritten.
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w") as out:
+        json.dump(data, out, ensure_ascii=False, indent=2)
         out.write("\n")
         out.flush()
         os.fsync(out.fileno())
-    try:
-        if previous is None:
-            os.link(temp,path)
-        else:
-            require(load(path)==previous, "Concurrent update")
-            os.replace(temp,path)
-    finally:
-        temp.unlink(missing_ok=True)
+        os.link(out.name, path)
 
 
 def paths(kind,name):
@@ -96,63 +89,37 @@ def main():
     actions.add_parser("check")
     actions.add_parser("list")
     add=actions.add_parser("add")
-    bind=actions.add_parser("bind")
-    for cmd in (add,bind):
-        cmd.add_argument("engine",choices=ENGINES)
-        cmd.add_argument("source",type=identifier)
-    bind.add_argument("project",type=identifier)
-    bind.add_argument("directory",type=Path)
+    add.add_argument("engine",choices=ENGINES)
+    add.add_argument("source",type=identifier)
     args=cli.parse_args()
     if args.action in ("check","list"):
-        available=set()
         for kind in ENGINES:
             for p in sorted((ROOT/"config"/kind).glob("*.json")):
                 name=identifier(p.stem)
                 cfg=load(p)
                 if args.action=="check":
                     validate(kind,name,cfg,load(paths(kind,name)[1]))
-                available.add((kind,name))
                 print(kind,name,"enabled" if cfg["enabled"] else "disabled",
                       "write-by-policy" if cfg["policy"].get("writable") else "read-only")
-        for path in sorted((ROOT/"config/projects").glob("*.json")):
-            project=load(path)
-            for engine,ids in project["sources"].items():
-                require(engine in ENGINES and all((engine,v) in available for v in ids),
-                        "Invalid project binding: "+path.stem)
-                if args.action=="list":
-                    print("project",identifier(path.stem),engine,",".join(ids))
         return
+
     path,private=paths(args.engine,args.source)
-    if args.action=="add":
-        data=json.load(sys.stdin,object_pairs_hook=unique)
-        require(set(data)=={"connection","password"},"Pass connection and password on stdin")
-        secret={"password":data["password"]}
-        cfg=dict(id=args.source,enabled=True,connection=data["connection"],
-                 policy=dict(writable=False,queries=["SELECT","WITH"],writes=[],
-                             maxQueryRows=1000,maxAffectedRows=1000,requireWhere=True))
-        validate(args.engine,args.source,cfg,secret)
-        require(not path.exists() and not private.exists(),"Source already exists")
-        save(private,secret)
-        try:
-            save(path,cfg)
-        except BaseException:
-            if private.exists() and load(private)==secret:
-                private.unlink()
-            raise
-        print("Added read-only",args.engine,args.source)
-        return
-    validate(args.engine,args.source,load(path),load(private))
-    directory=args.directory.resolve(strict=True)
-    require(directory.is_dir() and directory!=Path.home(),"Invalid root")
-    p=ROOT/"config/projects"/(args.project+".json")
-    previous=load(p) if p.exists() else None
-    data=json.loads(json.dumps(previous)) if previous else dict(root=str(directory),sources={})
-    require(data["root"]==str(directory),"Project binding conflict")
-    items=data["sources"].setdefault(args.engine,[])
-    if args.source not in items:
-        items.append(args.source)
-        save(p,data,previous)
-    print("Bound",args.project,args.engine,args.source)
+    data=json.load(sys.stdin,object_pairs_hook=unique)
+    require(set(data)=={"connection","password"},"Pass connection and password on stdin")
+    secret={"password":data["password"]}
+    cfg=dict(id=args.source,enabled=True,connection=data["connection"],
+             policy=dict(writable=False,queries=["SELECT","WITH"],writes=[],
+                         maxQueryRows=1000,maxAffectedRows=1000,requireWhere=True))
+    validate(args.engine,args.source,cfg,secret)
+    require(not path.exists() and not private.exists(),"Source already exists")
+    save(private,secret)
+    try:
+        save(path,cfg)
+    except BaseException:
+        if private.exists() and load(private)==secret:
+            private.unlink()
+        raise
+    print("Added read-only",args.engine,args.source)
 
 
 if __name__=="__main__":

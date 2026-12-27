@@ -1,10 +1,14 @@
 """No model turn. Only metadata, constant queries and a missing-key read."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
+import select
+import subprocess
 import sys
 import uuid
 
+import register
 from datasources import ENGINES, ROOT, identifier, load
 
 sys.path.insert(0, str(ROOT.parent / "shared"))
@@ -22,63 +26,108 @@ def decode(result, source):
     return data["result"]
 
 
-def add_scope(parser, required=True):
-    group = parser.add_mutually_exclusive_group(required=required)
-    group.add_argument("--source", type=identifier, help="Verify only this enabled source")
-    group.add_argument("--all", action="store_true", help="Verify every enabled source in scope")
-
-
-def expected_sources(kind, project=None, read_only=False):
-    """Use the private inventory as the independent reference for visibility and write flags."""
-    folder = ROOT / "config" / kind
-    if project is None:
-        names = [p.stem for p in folder.glob("*.json")]
-    else:
-        binding = load(ROOT / "config/projects" / (identifier(project) + ".json"))
-        names = binding["sources"].get(kind)
-        if not isinstance(names, list) or not names:
-            raise SystemExit("Missing project binding")
+def expected_sources(kind):
+    """Check the service inventory against independent, local policy files."""
     expected = {}
-    for name in names:
-        cfg = load(folder / (identifier(name) + ".json"))
+    for path in sorted((ROOT / "config" / kind).glob("*.json")):
+        name = identifier(path.stem)
+        cfg = load(path)
         if cfg["id"] != name or type(cfg["enabled"]) is not bool:
             raise SystemExit("Invalid profile")
         if cfg["enabled"]:
-            expected[name] = not read_only and cfg["policy"].get("writable", False)
+            expected[name] = cfg["policy"].get("writable", False)
     return expected
 
 
-def select_sources(expected, source, all_sources):
-    if (source is not None) == all_sources:
-        raise SystemExit("Choose --source or --all")
+def select_sources(expected, source):
     if not expected or (source is not None and source not in expected):
         raise SystemExit("No matching enabled source in scope")
-    return sorted(expected) if all_sources else [source]
+    return sorted(expected) if source is None else [source]
 
 
-def check_inventory(call, name, expected):
+def check_inventory(call, kind, expected):
     # Listing metadata does not open database connections. Never probe an unexpected ID.
-    items = call(name, "list_datasources")["sources"]
+    result = call("list_datasources")
+    if result["engine"] != kind:
+        raise SystemExit("Unexpected engine")
+    items = result["sources"]
     if (len(items) != len(expected) or {x["id"] for x in items} != set(expected)
             or any(x["writable"] is not expected[x["id"]] for x in items)):
         raise SystemExit("Unexpected source visibility or write policy")
 
 
-def codex_scope(kind, servers):
-    entry = servers[kind + "-mcp"]
-    args = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    args.add_argument("--read-only", action="store_true")
-    args.add_argument("--project", type=identifier)
-    scope = args.parse_args(entry.get("args", []))
-    return expected_sources(kind, scope.project, scope.read_only)
+def check_claude(directory, name, launcher):
+    # Confirm the effective CLI scope before probing the user-level launcher.
+    status = register.claude_cli(directory, "get", name)
+    fields = {}
+    for line in status.splitlines():
+        key, sep, value = line.strip().partition(":")
+        if sep and key in ("Scope", "Status", "Command", "Args"):
+            if key in fields:
+                raise RuntimeError("ambiguous_claude_registration")
+            fields[key] = value.strip()
+    if (fields.get("Status") not in ("Connected", "✔ Connected")
+            or not fields.get("Scope", "").startswith("User config")
+            or fields.get("Command") != str(launcher) or fields.get("Args") != ""):
+        raise RuntimeError("claude_not_connected_or_wrong_scope")
 
 
-def verify(call, kind, source):
+@contextmanager
+def transport(directory, launcher):
+    """Direct STDIO probe, without starting a model turn."""
+    with subprocess.Popen([str(launcher)], cwd=directory, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        def send(**message):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            proc.stdin.flush()
+
+        def rpc(method, **params):
+            send(id=1, method=method, params=params)
+            if not select.select([proc.stdout], [], [], 32)[0]:
+                raise RuntimeError("transport_timeout")
+            reply = json.loads(proc.stdout.readline())
+            if reply.get("id") != 1 or "result" not in reply:
+                raise RuntimeError("unexpected_stdio_response")
+            return reply["result"]
+
+        def call(tool, **args):
+            return decode(rpc("tools/call", name=tool, arguments=args), args.get("datasource"))
+
+        try:
+            rpc("initialize", protocolVersion="2025-11-25", capabilities={},
+                clientInfo={"name": "database_check", "version": "1.0"})
+            send(method="notifications/initialized")
+            yield call
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+@contextmanager
+def connect(client, name, launcher):
+    if client is None:
+        check_claude(ROOT, name, launcher)
+        with transport(ROOT, launcher) as call:
+            yield call
+    else:
+        client.check_server(name, {"list_datasources", "health_check"})
+
+        def call(tool, **args):
+            return decode(client.call(name, tool, **args), args.get("datasource"))
+
+        yield call
+
+
+def verify(call, kind, source, writable):
     def read(tool, **kwargs):
-        return call(kind+"-mcp", tool, datasource=source, **kwargs)
+        return call(tool, datasource=source, **kwargs)
 
-    if read("health_check")["connected"] is not True:
-        raise RuntimeError("not_connected")
+    status = read("health_check")
+    if status["connected"] is not True or status["writable"] is not writable:
+        raise RuntimeError("not_connected_or_wrong_policy")
     if kind == "redis":
         key = "mcp:verify:" + uuid.uuid4().hex
         if read("ttl", key=key)["ttl"] != -2 or read("get", key=key)["type"] != "none":
@@ -110,34 +159,39 @@ def verify(call, kind, source):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--host", choices=register.HOSTS, default="codex")
     parser.add_argument("--engine", choices=ENGINES)
-    add_scope(parser)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--source", type=identifier)
+    selection.add_argument("--all", action="store_true")
     args = parser.parse_args()
     if args.source and not args.engine:
         parser.error("--source requires --engine")
     kinds = [args.engine] if args.engine else ENGINES
-    servers = codex_client.registrations()
+    inventories = {k: expected_sources(k) for k in kinds}
+    targets = {k: select_sources(inventories[k], args.source) for k in kinds}
     launchers = {k + "-mcp": ROOT / (k + "-mcp") / "run.sh" for k in kinds}
-    if not launchers.keys() <= servers.keys():
-        raise SystemExit("Missing database registration")
-    inventories = {k: codex_scope(k, servers) for k in kinds}
-    targets = {k: select_sources(inventories[k], args.source, args.all) for k in kinds}
-    failures = 0
-    with codex_client.session(ROOT, servers, launchers) as client:
-        def call(server, tool, **kwargs):
-            return decode(client.call(server, tool, **kwargs), kwargs.get("datasource"))
+    codex = args.host == "codex"
+    servers = codex_client.registrations() if codex else register.claude_servers()
+    for name, launcher in launchers.items():
+        if not register.registered(servers, name, launcher):
+            raise SystemExit("Missing global registration for " + name)
+        if not codex and servers[name].get("env"):
+            raise SystemExit("Cannot reproduce custom Claude environment")
 
+    failures = 0
+    with codex_client.session(ROOT, servers, launchers) if codex else nullcontext() as client:
         for kind in kinds:
             name = kind + "-mcp"
-            client.check_server(name, {"list_datasources", "health_check"})
-            check_inventory(call, name, inventories[kind])
-            for source in targets[kind]:
-                try:
-                    passed = verify(call, kind, source)
-                    print("PASS", kind, source, passed)
-                except RuntimeError as err:
-                    failures += 1
-                    print("FAIL", kind, source, err)
+            with connect(client, name, launchers[name]) as call:
+                check_inventory(call, kind, inventories[kind])
+                for source in targets[kind]:
+                    try:
+                        passed = verify(call, kind, source, inventories[kind][source])
+                        print("PASS", args.host, kind, source, passed)
+                    except RuntimeError as err:
+                        failures += 1
+                        print("FAIL", args.host, kind, source, err)
     return int(bool(failures))
 
 

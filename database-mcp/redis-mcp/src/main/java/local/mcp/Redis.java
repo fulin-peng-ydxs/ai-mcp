@@ -23,11 +23,6 @@ public final class Redis extends Service {
             true,"command:string","dry_run?:boolean");
     }
 
-    @Override void restrictTools() {
-        super.restrictTools();
-        tool("execute_command","Read-only commands from the configured allowlist.",false,"command:string");
-    }
-
     static class Client implements AutoCloseable {
         final Socket socket=new Socket();
         final BufferedInputStream in;

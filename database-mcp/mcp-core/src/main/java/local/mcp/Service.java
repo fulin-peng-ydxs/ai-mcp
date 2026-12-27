@@ -19,8 +19,6 @@ public abstract class Service {
     final String engine;
     final Map<String,ObjectNode> tools = new LinkedHashMap<>();
     final Path folder;
-    String project;
-    boolean readOnly;
     private final ExecutorService workers = new ThreadPoolExecutor(0,4,20,TimeUnit.SECONDS,
         new SynchronousQueue<Runnable>(), r -> { Thread t=new Thread(r,"db-call"); t.setDaemon(true); return t; });
 
@@ -96,16 +94,12 @@ public abstract class Service {
         final int maxRows, maxAffected;
         Source(String name) throws IOException {
             this.name=id(name);
-            if(project!=null) {
-                JsonNode binding=read(Paths.get("config","projects",project+".json"));
-                check(contains(binding.path("sources").path(engine),name),"source_not_in_project");
-            }
             JsonNode cfg=read(folder.resolve(name+".json"));
             check(name.equals(cfg.path("id").textValue()) && flag(cfg,"enabled",false),"source_disabled");
             connection=cfg.path("connection");
             policy=cfg.path("policy");
             check(connection.isObject() && policy.isObject(),"bad_profile");
-            writable=!readOnly && flag(policy,"writable",false);
+            writable=flag(policy,"writable",false);
             maxRows=number(policy,"maxQueryRows",1000,1,100000);
             maxAffected=number(policy,"maxAffectedRows",1000,1,100000);
         }
@@ -138,7 +132,7 @@ public abstract class Service {
                 try {
                     Source source=new Source(name);
                     list.add(obj("id",name,"writable",source.writable));
-                } catch(Exception invalid) { /* Invalid, disabled and out-of-project sources are invisible. */ }
+                } catch(Exception invalid) { /* Invalid and disabled sources are invisible. */ }
             }
         }
         list.sort(Comparator.comparing(n->n.get("id").asText()));
@@ -216,17 +210,9 @@ public abstract class Service {
         response.set("result",JSON.valueToTree(result));
         return response;
     }
-    void restrictTools() {
-        tools.values().removeIf(t -> t.at("/annotations/destructiveHint").asBoolean());
-    }
-
     void serve(String[] args) throws Exception {
-        for(int i=0;i<args.length;i++) {
-            if(args[i].equals("--project")) project=id(args[++i]);
-            else if(args[i].equals("--read-only")) readOnly=true;
-            else throw new IllegalArgumentException("Unknown option");
-        }
-        if(readOnly) restrictTools();
+        // Never silently widen access for callers passing obsolete restrictions.
+        if (args.length != 0) throw new IllegalArgumentException("Database launchers accept no arguments");
         PrintStream protocol=System.out;
         System.setOut(new PrintStream(new OutputStream(){public void write(int b) {}}));
         BufferedReader reader=new BufferedReader(new InputStreamReader(System.in,UTF_8));

@@ -36,6 +36,7 @@ class Repository(unittest.TestCase):
         todo = [doc for doc in docs if doc.parent.parent == ROOT and doc.name == "README.md"]
         self.assertTrue(todo, "No module documentation found")
         seen = set()
+        incoming = {}
         while todo:
             doc = todo.pop()
             if doc in seen:
@@ -52,10 +53,26 @@ class Repository(unittest.TestCase):
                     current /= part
                 if dest.suffix == ".md":
                     todo.append(dest)
+                    if dest != doc:
+                        incoming.setdefault(dest, set()).add(doc)
                     if anchor:
                         headings = re.findall(r"^#+\s+(.+)$", dest.read_text(), re.M)
                         slugs = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
                         self.assertIn(anchor, slugs, loc)
+        # A new adapter or service needs a guide linked from its own catalog.
+        browser = ROOT / "browser-mcp"
+        database = ROOT / "database-mcp"
+        adapters = browser / "agent-works/adapters"
+        catalogs = {
+            adapters / "catalog.md": [adapters / (p.stem + ".md")
+                                      for p in (browser / "extension/adapters").glob("*.mjs")],
+            database / "agent-works/database/catalog.md": [p.parent / "README.md"
+                                                           for p in database.glob("*-mcp/run.sh")],
+        }
+        for catalog, guides in catalogs.items():
+            for guide in guides:
+                self.assertEqual(incoming.get(guide, set()), {catalog}, guide.relative_to(ROOT))
+
         for doc in docs:
             parts = doc.relative_to(ROOT).parts
             if doc.name in {"AGENTS.md", "CLAUDE.md", "LICENSE.md"}:
@@ -67,7 +84,6 @@ class Repository(unittest.TestCase):
             for ref in re.findall(r"~/ai-mcp/([\w./-]+)", doc.read_text()):
                 target = (ROOT / ref).resolve()
                 self.assertTrue(target.is_relative_to(ROOT) and target.exists(), (doc, ref))
-
 
     def test_local_files_are_ignored(self):
         private = ["database-mcp/config", "database-mcp/secrets", "database-mcp/state",

@@ -1,16 +1,15 @@
 """Verify the Java launchers against isolated profiles. No database writes or remote hosts."""
 from pathlib import Path
 import json
-import os
+import subprocess
 import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
-from register_claude import transport
+from verify_databases import transport
 
 
 class Services(unittest.TestCase):
@@ -28,7 +27,6 @@ class Services(unittest.TestCase):
         for kind in ("dm","redis","taos"):
             for name in ("first","second"):
                 self.profile(kind,name)
-        self.write("config/projects/app.json",dict(sources={"dm":["first"]}))
 
     def write(self,file,value):
         p=self.root/file
@@ -41,18 +39,30 @@ class Services(unittest.TestCase):
         policy.update(options)
         self.write("config/"+kind+"/"+name+".json",dict(id=name,enabled=enabled,connection={"schema":"TEST","username":"test"},policy=policy))
 
-    @contextmanager
-    def service(self,kind,*args):
-        with transport(self.root,{"command":str(self.root/(kind+"-mcp")/"run.sh"),"args":args}) as call:
-            yield lambda tool,**kw: call(kind+"-mcp",tool,**kw)
+    def service(self, kind):
+        return transport(self.root, self.root / (kind + "-mcp") / "run.sh")
 
-    def test_scoped_and_read_only(self):
-        with self.service("dm","--project","app","--read-only") as call:
-            self.assertEqual(call("list_datasources")["sources"],[dict(id="first",writable=False)])
-            with self.assertRaisesRegex(RuntimeError,"source_not_in_project"):
-                call("health_check",datasource="second")
-            with self.assertRaisesRegex(RuntimeError,"unknown_tool"):
-                call("execute_sql",datasource="first",sql="DELETE FROM t WHERE id=1")
+    def test_launchers_reject_obsolete_restrictions(self):
+        for kind in ("dm", "redis", "taos"):
+            for args in (["--project", "app"], ["--read-only"]):
+                proc = subprocess.run([self.root / (kind + "-mcp") / "run.sh", *args],
+                                      cwd=self.root, input=b"", capture_output=True, timeout=5)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(b"accept no arguments", proc.stderr)
+
+    def test_policy_is_per_source_and_per_operation(self):
+        for kind in ("dm", "taos"):
+            self.profile(kind, "first", tools=["health_check"])
+            self.profile(kind, "second", writes=["INSERT"])
+            with self.service(kind) as call:
+                with self.assertRaisesRegex(RuntimeError, "tool_denied"):
+                    call("execute_sql", datasource="first", sql="INSERT INTO t VALUES(1)")
+                self.assertTrue(call("execute_sql", datasource="second", sql="INSERT INTO t VALUES(1)")["dry_run"])
+                with self.assertRaisesRegex(RuntimeError, "write_denied"):
+                    call("execute_sql", datasource="second", sql="DELETE FROM t WHERE id=1")
+                self.profile(kind, "second", writable=False)
+                with self.assertRaisesRegex(RuntimeError, "write_denied"):
+                    call("execute_sql", datasource="second", sql="INSERT INTO t VALUES(1)", dry_run=False)
 
     def test_live_policy_and_identity(self):
         with self.service("dm") as call:
@@ -99,7 +109,7 @@ class Services(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"write_denied"):
                 call("execute_sql",datasource="first",sql="DELETE FROM t WHERE id=1")
 
-    def test_disposable_redis_and_read_scope(self):
+    def test_redis_live_policy_changes(self):
         import socketserver
         import threading
         received=[]
@@ -120,15 +130,17 @@ class Services(unittest.TestCase):
             worker=threading.Thread(target=stub.serve_forever,daemon=True)
             worker.start()
             try:
-                self.write("config/redis/first.json",dict(id="first", enabled=True,
-                    connection=dict(host="127.0.0.1",port=stub.server_address[1],database=0),
-                    policy=dict(writable=True,writes=["SET"])))
+                profile = dict(id="first", enabled=True,
+                               connection=dict(host="127.0.0.1", port=stub.server_address[1], database=0),
+                               policy=dict(writable=False, writes=["SET"]))
+                self.write("config/redis/first.json", profile)
                 self.write("secrets/redis/first.json",{"password":""})
-                with self.service("redis","--read-only") as call:
+                with self.service("redis") as call:
                     self.assertEqual(call("execute_command",datasource="first",command="PING")["value"],"PONG")
                     with self.assertRaisesRegex(RuntimeError,"write_denied"):
                         call("execute_command",datasource="first",command="SET x y")
-                with self.service("redis") as call:
+                    profile["policy"]["writable"] = True
+                    self.write("config/redis/first.json", profile)
                     self.assertTrue(call("set",datasource="first",key="k",value="v")["dry_run"])
                     self.assertEqual(call("set",datasource="first",key="k",value="v",
                         ttl_seconds=30,dry_run=False)["value"],"OK")

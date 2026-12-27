@@ -6,7 +6,7 @@
 
 ## 账号与范围
 
-- 在安装扩展的 Chrome 用户配置中登录[语雀](https://www.yuque.com/dashboard/books)。将 `state/adapters.json` 中的 `yuque.owner` 设为个人主页路径中的登录名
+- 在安装扩展的 Chrome 用户配置中登录[语雀](https://www.yuque.com/dashboard/books)。参照[配置示例](../../examples/adapters.json)，将 `yuque.owner` 设为个人主页路径中的登录名
 - 只读个人书架中的知识库，不支持团队空间和写入。响应中的库或任一文档归属不符时整批拒绝
 - 使用语雀网页接口，无需 OpenAPI Token
 
@@ -32,9 +32,9 @@
 
 在 `~/ai-mcp/browser-mcp` 运行[验证脚本](../../scripts/verify_yuque.py)。脚本通过[共用客户端](../../../shared/codex_client.py)调用 Codex 已注册的服务，读取真实账号，仅输出状态和统计
 
-| 检查范围 |
-| --- |
-| 登录与书架 |
-| 六个工具及双客户端独立连接 |
+| 检查范围 | 命令 |
+| --- | --- |
+| 登录与书架 | `python3 scripts/verify_yuque.py` |
+| 六个工具及双客户端独立连接 | `python3 scripts/verify_yuque.py --dual --book '知识库名称' --query '关键词'` |
 
 完整验证选择名称唯一、目录节点和文档均不超过 100 条的个人库。关键词应命中目录中有可读正文的文档
