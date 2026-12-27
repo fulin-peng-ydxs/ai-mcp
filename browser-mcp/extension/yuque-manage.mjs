@@ -1,6 +1,6 @@
 import {check} from './framework.mjs';
-import {catalog,checkParent,placement,consume,digest,edit,preview,revisionOf,
-  synchronized,unchangedAccount} from './yuque-common.mjs';
+import {catalog,checkParent,placement,change,checkName,digest,edit,privateBook,privateDoc,revisionOf,
+  synchronized} from './yuque-common.mjs';
 
 const atParent=(node,parent)=>(node.parent_uuid||null)===(parent||null);
 const sameDoc=(node,ref)=>node.type==='DOC' && node.doc_id===ref.doc_id && node.url===ref.slug;
@@ -103,12 +103,10 @@ async function apply(ctx,doc,nodes,node,recycleId) {
 }
 
 export async function manage(ctx) {
-  const {tool,args,book,account,base,writeAllowed}=ctx;
-  const {book_id,doc_id,slug,parent_uuid,title}=args;
-  ctx.owner=await ctx.user();
-  check(book.user_id===ctx.owner,'out_of_scope');
-  check(book.public===0,'private_book_required');
-  if(title) check(title.trim()===title && !/[\u0000-\u001f\u200b\ud800-\udfff]/u.test(title),'bad_request');
+  const {tool,args,base}=ctx;
+  const {doc_id,slug,parent_uuid,title}=args;
+  const identity=privateBook(ctx);
+  if(title) checkName(title);
   const nodes=await catalog(ctx);
   checkParent(nodes,parent_uuid);
   let doc,node;
@@ -119,10 +117,7 @@ export async function manage(ctx) {
     check(!nodes.some(n=>n.doc_id===doc_id),'invalid_recycle');
     ({doc,recycle_id}=await recycle(ctx,args));
   } else {
-    doc=await edit(ctx,args);
-    check(doc.public===0 && doc.status===1 && typeof doc.body_asl==='string' &&
-      typeof doc.body==='string' && Number.isSafeInteger(doc.draft_version),'out_of_scope');
-    check(synchronized(doc),'draft_conflict');
+    doc=await privateDoc(ctx);
     if(tool==='rename_doc') check(doc.title!==title,'no_change');
     if(['move_doc','delete_doc','copy_doc'].includes(tool)) {
       const matches=nodes.filter(n=>n.doc_id===doc_id);
@@ -132,20 +127,46 @@ export async function manage(ctx) {
       if(tool==='move_doc') check(!atParent(node,parent_uuid),'no_change');
     }
   }
-  const intent=await digest([tool,account,ctx.owner,base,book_id,doc_id,slug,parent_uuid,title,recycle_id]);
-  const revision=await digest([nodes,doc && await revisionOf(doc)]);
-  const ref={operation:tool,book_id,doc_id,slug,title:doc?.title??title,public:doc?.public,
-    url:slug && base+'/'+slug,parent_uuid:parent_uuid??null,recycle_id};
-  if(args.dry_run!==false) return {...ref,dry_run:true,write_enabled:writeAllowed,expires_in:300,
-    preview_id:preview(intent,revision,slug),new_title:doc && title,previous_parent_uuid:node?.parent_uuid};
-  check(writeAllowed && ctx.write,'write_disabled');
-  const plan=consume(args.preview_id,intent,revision);
-  await unchangedAccount(ctx);
-  check(Date.now()<plan.expires,'preview_expired');
-  try {
-    const result=await apply(ctx,doc,nodes,node,recycle_id);
-    return {...ref,...result,verified:true,dry_run:false};
-  } catch {
-    throw Error('operation_unconfirmed');
-  }
+  if(recycle_id) ctx={...ctx,args:{...args,recycle_id}};
+  const snapshot=[identity,nodes,doc && await revisionOf(doc)];
+  const summary={title:doc?.title??title,public:doc?.public,url:slug && base+'/'+slug,
+    parent_uuid:parent_uuid??null,recycle_id,new_title:doc && title,previous_parent_uuid:node?.parent_uuid};
+  return change(ctx,snapshot,summary,()=>apply(ctx,doc,nodes,node,recycle_id));
+}
+
+export async function transfer(ctx) {
+  const {args,tool}=ctx;
+  const {book_id,doc_id,target_book_id,parent_uuid}=args;
+  const target=ctx.books.get(target_book_id)?.book;
+  check(target && target_book_id!==book_id,'out_of_scope');
+  const scope=[privateBook(ctx),privateBook(ctx,target)];
+  const destination={...ctx,book:target};
+  const source=await catalog(ctx),nodes=await catalog(destination);
+  checkParent(nodes,parent_uuid);
+  const matches=source.filter(n=>n.doc_id===doc_id);
+  check(matches.length===1 && matches[0].type==='DOC' && matches[0].url===args.slug &&
+    !nodes.some(n=>n.doc_id===doc_id),'out_of_scope');
+  check(!source.some(n=>n.parent_uuid===matches[0].uuid),'has_children');
+  const doc=await privateDoc(ctx),moving=tool==='move_doc_to_book';
+  const rev=await revisionOf(doc);
+  return change(ctx,[scope,source,nodes,rev],{title:doc.title,target_book_name:target.name},async()=>{
+    const {data}=await ctx.write('POST',moving?'docs/move':'docs/copy',{
+      book_id,ids:[doc_id],target_book_id,insert_to_catalog:true,
+      ...(parent_uuid && {target_node_uuid:parent_uuid,action:'appendChild'})});
+    const id=moving?doc_id:data?.docs?.[0]?.id;
+    check(Number.isSafeInteger(id) && id>0 && (moving || (id!==doc_id && data.docs.length===1)) &&
+      !nodes.some(n=>n.doc_id===id));
+    const found=(await catalog(destination)).filter(n=>n.doc_id===id);
+    const item=found[0];
+    check(found.length===1 && item.type==='DOC' && (item.parent_uuid||null)===(parent_uuid??null) &&
+      typeof item.url==='string' && /^[a-zA-Z0-9_-]{1,160}$/.test(item.url));
+    const ref={book_id:target_book_id,doc_id:id,slug:item.url};
+    const saved=await edit(destination,ref);
+    check(saved.public===0 && saved.status===1 && synchronized(saved) && saved.body_asl===doc.body_asl &&
+      saved.title===(moving?doc.title:data.docs[0].title));
+    if(moving) check(!(await catalog(ctx)).some(n=>n.doc_id===doc_id));
+    else check(await revisionOf(await privateDoc(ctx))===rev);
+    return {...ref,source_book_id:book_id,source_doc_id:doc_id,title:saved.title,
+      url:'https://www.yuque.com/'+ctx.account+'/'+target.slug+'/'+item.url};
+  });
 }

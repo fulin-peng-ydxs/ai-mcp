@@ -100,7 +100,7 @@ class MultiSystem(unittest.TestCase):
                          {"https://tickets.example.invalid/*","https://www.yuque.com/*"})
         proc = self.launch(dict(enabled=True, owner="tester"))
         tools = rpc(proc, "tools/list")["tools"]
-        self.assertEqual(len(tools), 16)
+        self.assertEqual(len(tools), 35)
         self.assertEqual({t["name"] for t in tools if t["name"].startswith("tickets_")},
                          {"tickets_health_check", "tickets_get_ticket"})
         self.assertEqual(call(proc,"yuque_health_check"),{"logged_in":True})
@@ -194,7 +194,7 @@ class MultiSystem(unittest.TestCase):
     def test_disabled_and_offline(self):
         proc = self.launch(dict(enabled=False))
         tools = rpc(proc, "tools/list")["tools"]
-        self.assertEqual(len(tools),14)
+        self.assertEqual(len(tools),33)
         self.assertTrue(all(t["name"].startswith("yuque_") for t in tools))
         self.assertEqual(call(proc,"tickets_health_check"),"bad_request")
         self.peer.stdin.close()

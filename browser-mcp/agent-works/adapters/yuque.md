@@ -15,6 +15,7 @@
 | 工具 | 参数与结果 |
 | --- | --- |
 | `yuque_health_check` | 无参数，校验登录账号，仅返回登录状态 |
+| `yuque_list_groups` | 按书架顺序返回分组 ID、名称、位置和库 ID，包含空分组 |
 | `yuque_list_books` | 返回分组名、库名、ID、短路径及书架参考数 `items_count` |
 | `yuque_get_toc` | `book_id`，按 `uuid` 和 `parent_uuid` 还原有序目录，文档也可能有子节点 |
 | `yuque_list_docs` | `book_id`，返回按文档 ID 去重的列表、实际可见篇数及完整性标记 |
@@ -23,7 +24,7 @@
 
 ## 分页与完整性
 
-- 书架、目录和文档列表默认每次 50 条，最多 100 条。把 `next_offset` 作为下次 `offset`，直到返回 `null`。每次重新读取，分段时核对版本和更新时间
+- 分组、书架、目录、文档和历史版本列表默认每次 50 条，最多 100 条。把 `next_offset` 作为下次 `offset`，直到返回 `null`。每次重新读取，分段时核对版本和更新时间
 - `yuque_list_docs` 在分页前按文档 ID 去重，保留首次出现的记录。`total` 和 `available` 均为本次整批可见篇数，`total_source=docs`。跨页不累加 `total`
 - `reported_total` 优先取接口声明值（`reported_source=meta`）。接口返回 -1 时取书架参考数（`book`），两者都不可用时返回 `null`（`unknown`）
 - 报告值未知、与可见篇数不符或存在重复 ID（`duplicate_count>0`）时，`complete=false`。读完分页仅表示已取完本批结果
@@ -91,13 +92,31 @@
 
 **私密文档中的图片链接也可能无需登录即可访问。** 需要上传新图片时，[上传模块](../../extension/yuque-images.mjs)在当前 Chrome 普通窗口内创建独立后台标签组，借助目标文档的阅读页调用同源上传接口。上传后关闭临时页，用户已切换到该页或另作他用时保留
 
+## 知识库与分组
+
+[书架管理](../../extension/yuque-library.mjs)使用个人分组和本人私密库。分组 ID 取自 `yuque_list_groups`，库 ID 取自 `yuque_list_books`。写入遵循[预览与提交](#预览与提交)
+
+| 工具 | 参数与限制 |
+| --- | --- |
+| `yuque_create_group`、`yuque_rename_group` | 传 `name`，重命名时另传 `group_id`。创建后再命名，结果未确认时先检查新增的空分组 |
+| `yuque_sort_group` | `group_id` 和从 1 开始的目标位置 `position` |
+| `yuque_delete_group` | `group_id`，仅限空分组 |
+| `yuque_create_book`、`yuque_rename_book` | 传 `name`，重命名时另传 `book_id`。新库默认为私密，重命名保留短路径 |
+| `yuque_move_book` | 将 `book_id` 归入目标 `group_id`，追加到组末 |
+| `yuque_delete_book` | `book_id` 和当前库名 `expected_name`，仅当书架计数为零、文档列表和目录均为空时允许 |
+
 ## 目录和文档管理
 
-[管理工具](../../extension/yuque-manage.mjs)限本人私密库和私密 Lake 文档。目录参数 `parent_uuid` 取自同一库 `yuque_get_toc` 中 `type=TITLE` 的 `uuid`，省略时使用根目录。操作已有文档须同时传 `book_id`、`doc_id` 和 `slug`
+[管理工具](../../extension/yuque-manage.mjs)限本人私密库和私密 Lake 文档。目录由 `book_id` 和 `uuid` 定位。父目录参数 `parent_uuid` 取自目标库 `yuque_get_toc` 中 `type=TITLE` 的 `uuid`，省略时使用根目录。操作已有文档须同时传 `book_id`、`doc_id` 和 `slug`
 
 | 工具 | 参数与限制 |
 | --- | --- |
 | `yuque_create_directory` | 用 `book_id` 和 `title` 新建目录，可指定 `parent_uuid` |
+| `yuque_rename_directory` | 用 `title` 重命名目录 |
+| `yuque_move_directory` | 移动整棵目录子树，可指定 `parent_uuid`，不允许移入自身或后代 |
+| `yuque_sort_directory` | 传同级节点 `target_uuid` 和 `position`，选 `before` 或 `after` |
+| `yuque_delete_directory` | 只能删除空目录 |
+| `yuque_move_doc_to_book`、`yuque_copy_doc_to_book` | 传源文档标识、另一私密库的 `target_book_id` 和可选的 `parent_uuid`。返回目标文档标识与链接 |
 | `yuque_move_doc` | 在库内移动文档，可指定 `parent_uuid` |
 | `yuque_copy_doc` | 在库内生成副本，可指定 `parent_uuid`，成功后返回新文档标识 |
 | `yuque_rename_doc` | 用 `title` 指定新标题 |
@@ -108,6 +127,17 @@
 
 回收站缺少部分字段时，恢复需要核对[本机摘要](../../presenters/yuque_receipts.py)。确认移入回收站后，MCP 在 `state/receipts/` 保存账号、文档标识、标题和私密状态的摘要，有效期 30 天，恢复成功后移除。摘要不含正文，不能覆盖与回收站冲突的字段
 
+## 文档历史
+
+[版本工具](../../extension/yuque-versions.mjs)使用本人私密库中私密 Lake 文档的 `book_id`、`doc_id` 和 `slug`
+
+| 工具 | 用法 |
+| --- | --- |
+| `yuque_list_doc_versions` | 查询版本 ID、标题与时间。未提供总数时按 `next_offset` 续读 |
+| `yuque_get_doc_version` | 传 `version_id`，支持[正文格式](#读取正文) |
+| `yuque_diff_doc_versions` | 对比 `version_id` 与当前正文，指定 `to_version_id` 则对比两个历史版本。`diff` 按 Markdown 逐行对比，可分页。若 `content_changed=true` 且 `rendered_changed=false`，用 `lake` 核对原始差异 |
+| `yuque_rollback_doc` | 用 `version_id` 的正文另存为新版本，保留当前标题和可见性。有未同步草稿或缺少配套 HTML 时停止 |
+
 ## 预览与提交
 
 1. 先传参预览，核对目标、可见性、操作和内容摘要。预览不打开页面、不上传图片、不写入
@@ -116,11 +146,11 @@
 
 | 结果 | 含义与处理 |
 | --- | --- |
-| `verified=true` | 正文保存已核对版本、标题、可见性、Lake 和 HTML。目录和文档管理按操作核对目标及结果 |
+| `verified=true` | 正文保存已核对版本、标题、可见性、Lake 和 HTML。管理工具按操作核对目标及结果 |
 | `draft_conflict`、`version_conflict`、`preview_expired` | 核对已发布正文与草稿，解决冲突后重新预览 |
 | `create_unconfirmed` | 创建和保存正文分两步执行。若返回 `created=true`，按返回的文档 ID 和链接检查草稿，否则先查文档列表和目录。不要自动重建 |
 | `upload_unavailable`、`upload_rejected`、`upload_address`、`upload_unconfirmed` | 正文未提交，可能已有附件。先核对附件和错误提示，不自动重传 |
-| `operation_unconfirmed` | 管理结果未确认，先检查目录、文档和回收站，不自动重试 |
+| `operation_unconfirmed` | 管理结果未确认，先核对对应的书架、目录、文档历史或回收站，不自动重试 |
 | `update_unconfirmed` | 保存结果未确认，先核对草稿和正文，不自动重试 |
 
 ## 验证
@@ -131,8 +161,8 @@
 | --- | --- |
 | 登录与书架 | `python3 scripts/verify_yuque.py` |
 | 统计全部个人知识库和可见文档，列出计数及目录差异 | `python3 scripts/verify_yuque.py --inventory` |
-| 六个读取工具及双客户端独立连接 | `python3 scripts/verify_yuque.py --dual --book '知识库名称' --query '关键词'` |
+| 检索、读取及双客户端独立连接 | `python3 scripts/verify_yuque.py --dual --book '知识库名称' --query '关键词'` |
 
 双客户端验证选择名称唯一的个人库。关键词应命中目录中有可读正文的文档
 
-上述脚本仅读取。写入流程由[接口测试](../../tests/update.test.mjs)、[富文本测试](../../tests/rich.test.mjs)、[管理测试](../../tests/management.test.mjs)和[集成测试](../../tests/test_integration.py)隔离验证，运行命令见[构建与验证](development.md#构建与验证)
+上述脚本仅读取。写入流程由[接口测试](../../tests/update.test.mjs)、[富文本测试](../../tests/rich.test.mjs)、[文档管理测试](../../tests/management.test.mjs)、[书架与版本测试](../../tests/library.test.mjs)和[集成测试](../../tests/test_integration.py)隔离验证，运行命令见[构建与验证](development.md#构建与验证)

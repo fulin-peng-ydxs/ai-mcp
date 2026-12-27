@@ -1,5 +1,6 @@
 import { read } from './registry.mjs';
 
+const instance=crypto.randomUUID();
 let port;
 function connect() {
   if (port) return;
@@ -13,9 +14,13 @@ function connect() {
     chrome.alarms.create('reconnect', {delayInMinutes: 1});
   });
   // The native host serializes requests. Reassemble only its current authorized frame.
-  let pending;
-  channel.onMessage.addListener(async ({id, request, chunk, offset, last}) => {
+  let pending, restarting=false;
+  async function handle({id, request, chunk, offset, last}) {
     if (typeof id !== 'string') return;
+    if (restarting) {
+      channel.postMessage({id,error:'bridge_offline'});
+      return;
+    }
     if (chunk !== undefined) {
       if (offset===0) pending={id,data:''};
       try {
@@ -32,9 +37,19 @@ function connect() {
       }
     }
     pending=undefined;
+    // Local maintenance frames are separate from adapter calls and never come from web pages.
+    if (request && Object.keys(request).length===1 && ['status','reload'].includes(request.maintenance)) {
+      channel.postMessage({id, version:chrome.runtime.getManifest().version, instance});
+      if (request.maintenance === 'reload') {
+        restarting=true;
+        setTimeout(()=>chrome.runtime.reload(),100);
+      }
+      return;
+    }
     const answer = await read(request);
     if (port === channel) channel.postMessage({id, ...answer});
-  });
+  }
+  channel.onMessage.addListener(handle);
   chrome.action.setBadgeText({text: ''});
 }
 chrome.action.onClicked.addListener(connect);

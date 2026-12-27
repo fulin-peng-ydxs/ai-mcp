@@ -11,8 +11,15 @@ sys.path.insert(0, str(ROOT.parent / "shared"))
 import codex_client
 
 SERVER = "browser-mcp"
-TOOLS = {"health_check", "list_books", "get_toc", "list_docs", "search_docs", "get_doc", "update_doc", "create_doc",
-         "create_directory", "move_doc", "rename_doc", "copy_doc", "delete_doc", "restore_doc"}
+TOOLS = {
+    "health_check", "list_books", "get_toc", "list_docs", "search_docs",
+    "get_doc", "update_doc", "create_doc", "create_directory", "move_doc",
+    "rename_doc", "copy_doc", "delete_doc", "restore_doc", "list_groups",
+    "create_group", "rename_group", "sort_group", "delete_group", "create_book",
+    "rename_book", "move_book", "delete_book", "rename_directory", "move_directory",
+    "sort_directory", "delete_directory", "move_doc_to_book", "copy_doc_to_book", "list_doc_versions",
+    "get_doc_version", "diff_doc_versions", "rollback_doc",
+}
 
 
 class Yuque:

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "浏览器助手 · 本机 MCP",
-  "description": "复用浏览器登录态，默认只读。允许在本机明确启用的工具按预览管理文档和目录。",
-  "version": "2.4.2",
+  "description": "复用浏览器登录态，默认只读。允许在本机明确启用的工具按预览管理知识库、目录和文档。",
+  "version": "2.5.0",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs6/Hv7Z+Se82W6bnNbJjWLyfxuIoOwVzSjuek2x80ehusoruKYzdUFg2hNt8mNov4iZPbLHQpCE5ozyVfKN6Gx6F1JSWF2yNApwKkI2ezOWyKX3eMCdx45rAeP8rGZKGRvET3t8CrC2U4q3sL+6uQeOx6IhMuZpr5yXToB4Z+d0gxxlXWAMFwXiKe5LcQblkEdI1G5fZjxNdIj/pNgF6OzLOPy39OM+rDmnJdnTEiKseJzvluoYF3p8ejjQb40DCFE8dVBPmiOnmE0HFGya4TNsYFoMKKl2oxa8Ut/nCJQ2anWn0En0qjP3vglE1r4lrR4HlouMip6g2O6z4aqgNQwIDAQAB",
   "permissions": [

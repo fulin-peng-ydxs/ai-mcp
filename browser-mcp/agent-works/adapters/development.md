@@ -36,6 +36,6 @@
 | 模拟站点和请求校验 | `node --test tests/*.test.mjs` |
 | STDIO、扩展通信与结果解析 | `python3 -B -m unittest discover -s tests` |
 
-核对生成的[站点权限](../../extension/manifest.json)、[路由](../../extension/registry.mjs)和[工具清单](../../catalog.json)。重新加载原扩展，登录新站点，绑定账号并重连 MCP。验证健康检查、业务读取、账号不符和越界拒绝
+核对生成的[站点权限](../../extension/manifest.json)、[路由](../../extension/registry.mjs)和[工具清单](../../catalog.json)。按[配置变更](../../README.md#配置变更)更新扩展，登录新站点，绑定账号并重连 MCP。验证健康检查、业务读取、账号不符和越界拒绝
 
 在 `agent-works/adapters/` 新增 `<系统标识>.md`，说明账号取值、访问范围、工具用法和验证方法。在[系统目录](catalog.md)登记标识和文档链接

@@ -57,3 +57,41 @@ export function checkParent(nodes,parent) {
 }
 
 export const placement=parent=>parent?{action:'appendChild',target_uuid:parent}:{};
+
+export function checkName(name) {
+  check(name.trim()===name && !/[\u0000-\u001f\u200b\ud800-\udfff]/u.test(name),'bad_request');
+}
+
+export function privateBook(ctx,book=ctx.book) {
+  check(book && book.user_id===ctx.owner,'out_of_scope');
+  check(book.public===0,'private_book_required');
+  return [book.id,book.slug,book.name,book.public];
+}
+
+export async function privateDoc(ctx) {
+  const doc=await edit(ctx,ctx.args);
+  check(doc.public===0 && doc.status===1 && typeof doc.body_asl==='string' &&
+    typeof doc.body==='string' && Number.isSafeInteger(doc.draft_version),'out_of_scope');
+  check(synchronized(doc),'draft_conflict');
+  return doc;
+}
+
+// Every management command rebuilds its snapshot before consuming a one-use preview.
+export async function change(ctx,snapshot,summary,apply) {
+  const {tool,account,owner,args,writeAllowed}=ctx;
+  const {dry_run,preview_id,...params}=args;
+  const intent=await digest([tool,account,owner,Object.keys(params).sort().map(k=>[k,params[k]])]);
+  const revision=await digest(snapshot);
+  const ref={operation:tool,...params,...summary};
+  if(dry_run!==false) return {...ref,dry_run:true,write_enabled:writeAllowed,expires_in:300,
+    preview_id:preview(intent,revision)};
+  check(writeAllowed && ctx.write,'write_disabled');
+  const plan=consume(preview_id,intent,revision);
+  await unchangedAccount(ctx);
+  check(Date.now()<plan.expires,'preview_expired');
+  try {
+    return {...ref,...await apply(),verified:true,dry_run:false};
+  } catch {
+    throw Error('operation_unconfirmed');
+  }
+}

@@ -1,5 +1,6 @@
 """Extract readable text without rendering any external resources."""
 import base64
+import difflib
 import os
 from pathlib import Path
 import stat
@@ -141,12 +142,32 @@ def count_documents(data):
                 complete=total == reported and not duplicates)
 
 
+def version_diff(data):
+    before, after = data.pop("before"), data.pop("after")
+    data["content_changed"] = before != after
+    texts = []
+    for source in (before, after):
+        blocks, _ = structure(source)
+        texts.append("\n\n".join(filter(None, (markdown(block) for block in blocks))))
+    data["rendered_changed"] = texts[0] != texts[1]
+    # Bound SequenceMatcher on repetitive documents, even when each line is short.
+    lines = [value.splitlines() for value in texts]
+    if len(lines[0]) * len(lines[1]) > 8_000_000:
+        lines = [[value] for value in texts]
+    data["diff"] = "\n".join(difflib.unified_diff(*lines, fromfile=str(data["version_id"]),
+                             tofile=str(data["to_version_id"] or "current"), lineterm=""))
+
+
 def present(name, data, args):
-    key = {"list_books": "books", "list_docs": "docs", "get_toc": "nodes", "get_doc": "text"}.get(name)
+    if name == "get_doc_version":
+        name = "get_doc"
+    if name == "diff_doc_versions":
+        version_diff(data)
+    key = {"list_groups": "groups", "diff_doc_versions": "diff", "list_books": "books", "list_docs": "docs", "get_toc": "nodes", "get_doc": "text"}.get(name)
     if not key:
         return data
     offset = args.get("offset", 0)
-    size = 50
+    size = 8000 if key == "diff" else 50
     if name == "list_docs":
         data = count_documents(data)
     if key == "text":

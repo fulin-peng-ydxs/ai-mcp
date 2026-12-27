@@ -39,7 +39,7 @@
 
 | 需要做什么 | 操作 |
 | --- | --- |
-| 更新扩展 | 在 `chrome://extensions/` 重新加载原扩展，再重连 MCP。无需重复注册 |
+| 更新扩展 | 构建后运行 [`python3 scripts/reload_extension.py`](scripts/reload_extension.py)，脚本经本机连接重载并核对版本。重载会使预览失效，工具清单变更后重连 MCP。旧版不支持时在 `chrome://extensions/` 重新加载 |
 | 允许或撤销写入 | 在 `state/adapters.json` 对应系统下用 `write_tools` 列出允许提交的工具名，不带系统前缀。省略或设为空数组时只能预览。每次提交由[本机通信程序](native.py)核对最新配置 |
 | 切换账号 | 获得授权后，在装有扩展的 Chrome 中登录目标账号，更新 `owner` 并重连 MCP |
 | 停用一个系统 | 设 `enabled=false` 并重连。若全部停用，在 Codex 禁用服务 |

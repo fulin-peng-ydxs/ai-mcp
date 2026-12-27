@@ -27,7 +27,7 @@ async function verify(ctx,ref,body,previous) {
   throw Error('update_unconfirmed');
 }
 
-async function save(ctx,ref,body,version) {
+export async function save(ctx,ref,body,version) {
   const response=await ctx.write('PUT','docs/'+ref.doc_id+'/content',{
     format:'lake',...body,draft_version:version,sync_dynamic_data:false,save_type:'user',edit_type:'Lake'
   });
@@ -94,7 +94,6 @@ export async function writeDocument(ctx) {
   validateText(args);
   const summary=args.blocks ? await inspectBlocks(args.blocks) : undefined;
   const images=summary?.some(item=>item.type==='image' && !item.src);
-  ctx.owner=await ctx.user();
   check(book.user_id===ctx.owner,'out_of_scope');
   const intent=await digest([tool,account,ctx.owner,base,book_id,doc_id,args.slug,args.title,old_text,text,
     args.parent_uuid,args.section_id,args.section_action,args.include_subsections,
