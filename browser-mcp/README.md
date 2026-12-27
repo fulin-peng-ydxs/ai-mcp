@@ -2,9 +2,9 @@
 
 [系统目录](agent-works/adapters/catalog.md) · [接入新系统](agent-works/adapters/development.md) · [排障](#排障)
 
-`browser-mcp` 通过共用的 Chrome 扩展读取已登录网站。各系统的工具使用独立的名称前缀
+`browser-mcp` 通过共用的 Chrome 扩展访问已登录网站。各系统使用独立的工具前缀，默认只读
 
-只使用已授权的 Chrome 用户配置。读取前核对站点、绑定账号和资源归属。Cookie 由浏览器携带，禁止导出
+扩展在后台调用站点接口。需要同源页面的图片上传会使用当前窗口中的独立后台标签组。只使用已授权的 Chrome 用户配置，操作前核对站点、绑定账号和资源归属。登录 Cookie 由 Chrome 携带，禁止导出。写入时扩展通过 `cookies` 权限读取适配器指定的防伪校验值，仅发送到对应站点
 
 ## 首次安装
 
@@ -39,6 +39,8 @@
 
 | 需要做什么 | 操作 |
 | --- | --- |
+| 更新扩展 | 在 `chrome://extensions/` 重新加载原扩展，再重连 MCP。无需重复注册 |
+| 允许或撤销写入 | 在 `state/adapters.json` 对应系统下用 `write_tools` 列出允许提交的工具名，不带系统前缀。省略或设为空数组时只能预览。每次提交由[本机通信程序](native.py)核对最新配置 |
 | 切换账号 | 获得授权后，在装有扩展的 Chrome 中登录目标账号，更新 `owner` 并重连 MCP |
 | 停用一个系统 | 设 `enabled=false` 并重连。若全部停用，在 Codex 禁用服务 |
 | 移除站点权限 | 移除相应配置和适配器，重新构建并加载扩展。移除最后一个站点时卸载扩展并禁用服务 |
@@ -49,10 +51,10 @@ Codex 为每条 STDIO 连接启动一个[服务进程](server.py)，输入关闭
 
 | 现象 | 检查项 |
 | --- | --- |
-| 启动失败或工具缺失 | 检查 Python 路径、配置权限、启用项和工具清单。配置在启动时读取，重连后仍未更新可新开会话 |
+| 启动失败或工具缺失 | 检查 Python 路径、配置权限、启用项和工具清单。启用项和账号在启动时读取，重连后仍未更新可新开会话 |
 | `bridge_offline` | 检查 Chrome 与扩展，点击扩展图标重连。仍失败时按[注册脚本](install_host.py)中的 `HOST` 在 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` 找到同名 JSON 文件，核对程序路径和执行权限 |
 | `unknown_adapter`、`adapter_mismatch` | 重新构建并加载扩展，核对系统标识 |
-| `login_required`、`account_changed` | 停止读取，核对 Chrome 用户配置与登录账号，不自动改绑 |
+| `login_required`、`account_changed` | 停止操作，核对 Chrome 用户配置与登录账号，不自动改绑 |
 | `out_of_scope` | 重新列出当前账号可访问的资源，核对目标 ID 和归属 |
 
-本机套接字和账号配置对同一 macOS 用户的其他进程可见。工具结果会进入调用方会话，按需读取私有资料
+本机套接字和账号配置对同一 macOS 用户的其他进程可见。工具结果会进入调用方会话，仅向可信客户端开放写入能力

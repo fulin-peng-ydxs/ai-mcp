@@ -1,27 +1,9 @@
 """Unified STDIO endpoint for explicitly enabled, account-bound browser adapters."""
 import json
-import os
 import sys
 
-from adapter import Adapter, CATALOG, ROOT, failure
-
-CONFIG = ROOT / "state/adapters.json"
-
-
-def unique_keys(pairs):
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError("Duplicate configuration key")
-        fields[key] = value
-    return fields
-
-
-def read_settings(path=CONFIG):
-    info = path.stat()
-    if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Expected private settings")
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+from adapter import Adapter, CATALOG, failure
+from settings import read_settings, validate_policy
 
 
 class BrowserMCP:
@@ -31,13 +13,14 @@ class BrowserMCP:
         self.routes = {}
         self.tools = {}
         for name, config in settings.items():
-            if (not isinstance(config, dict) or set(config) - {"enabled", "owner"}
+            if (not isinstance(config, dict) or set(config) - {"enabled", "owner", "write_tools"}
                     or type(config.get("enabled")) is not bool):
                 raise ValueError("Invalid adapter configuration")
             if not config["enabled"]:
                 continue
             if name not in CATALOG:
                 raise ValueError("Unknown adapter")
+            validate_policy(config, CATALOG[name])
             adapter = Adapter(name, config.get("owner"))
             for tool, descriptor in adapter.tools.items():
                 # Resolve exact names, including adapters and tools containing underscores.

@@ -6,8 +6,24 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 
+import {webcrypto} from 'node:crypto';
+globalThis.crypto ??= webcrypto;
+const book = {id:7,user_id:42,public:0,name:'Demo',slug:'book',items_count:1};
+const doc = {book_id:7,user_id:42,status:1,public:0,draft_version:1,body_asl:'<p>before</p>',body_draft_asl:'<p>before</p>',body:'<div class="lake-content"><p>before</p></div>',body_draft:'<div class="lake-content"><p>before</p></div>',id:9,slug:'note',title:'Fixture',format:'lake',
+  content:'<p>before</p>',content_updated_at:'v1'};
 const accounts = {'www.yuque.com':'reader', 'tickets.example.invalid':'tester'};
 globalThis.fetch = async (url,options) => {
+  if(url.pathname==='/api/docs/9/content') {
+    assert.equal(options.method,'PUT');
+    assert.equal(options.headers['x-csrf-token'],'fixture');
+    const data=JSON.parse(options.body);
+    assert.equal(data.draft_version,1);
+    doc.body=doc.body_draft=data.body_html;
+    doc.body_asl=doc.body_draft_asl=doc.content=data.body_asl;
+    doc.content_updated_at='v2';
+    doc.draft_version++;
+    return Response.json({data:doc});
+  }
   assert.equal(options.method,'GET');
   assert.equal(options.credentials,'include');
   assert.equal(options.redirect,'manual');
@@ -15,8 +31,10 @@ globalThis.fetch = async (url,options) => {
   assert.ok(login);
   const path = url.pathname;
   if (url.host === 'www.yuque.com') {
-    if (path === '/api/mine') return Response.json({data:{login,secret:'must-hide'}});
-    if (path === '/api/mine/book_stacks') return Response.json({data:[{name:'group',books:[]}]});
+    if (path === '/api/mine') return Response.json({data:{id:42,login,secret:'must-hide'}});
+    if (path === '/api/mine/book_stacks') return Response.json({data:[{name:'group',books:[book]}]});
+    if (path === '/api/docs') return Response.json({data:[doc,{...doc,id:10,slug:'other'}],meta:{total:-1}});
+    if (path === '/api/docs/note') return Response.json({data:doc});
   } else {
     if (path === '/api/me') return Response.json({login});
     if (path === '/api/tickets/7') {
@@ -31,6 +49,7 @@ const host = spawn('./native.py',[],{stdio:['pipe','pipe','inherit']});
 let onMessage;
 const ignore = {addListener(){}};
 globalThis.chrome = {
+  cookies:{get:async()=>({value:'fixture'})},
   alarms:{onAlarm:ignore},
   action:{onClicked:ignore,setBadgeText(){}},
   runtime:{onStartup:ignore,onInstalled:ignore,connectNative(name) {

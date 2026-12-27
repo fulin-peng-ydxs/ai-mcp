@@ -1,5 +1,6 @@
 #!/usr/local/bin/python3
 """Chrome native messaging host. Only one profile owns the private socket."""
+import base64
 import fcntl
 import json
 import os
@@ -10,8 +11,11 @@ import struct
 import sys
 import uuid
 
+from settings import authorize
+
 STATE = Path(__file__).resolve().parent / "state"
 SOCKET = str(STATE / "reader.sock")
+MAX_REQUEST = 4 * 1024 * 1024
 MAX_FRAME = 12 * 1024 * 1024
 
 
@@ -33,13 +37,29 @@ def receive(stream, limit=MAX_FRAME):
     return json.loads(take(length))
 
 
+def send_request(out, key, request):
+    # Native Messaging limits each host-to-extension message to 1 MiB.
+    packet = frame({"id": key, "request": request})
+    if len(packet) <= 1024 * 1024:
+        out.write(packet)
+    else:
+        payload = base64.b64encode(frame(request)[4:]).decode("ascii")
+        step = 768 * 1024
+        for offset in range(0, len(payload), step):
+            out.write(frame(dict(id=key, offset=offset, chunk=payload[offset:offset + step],
+                                 last=offset + step >= len(payload))))
+    out.flush()
+
+
 def exchange(conn, browser, out):
     conn.settimeout(3)
     with conn.makefile("rb") as stream:
-        request = receive(stream, 16384)
+        request = receive(stream, MAX_REQUEST)
+    if not isinstance(request, dict):
+        raise ValueError("invalid_request")
+    authorize(request)
     key = uuid.uuid4().hex
-    out.write(frame({"id": key, "request": request}))
-    out.flush()
+    send_request(out, key, request)
     # 超时后退出，使扩展重连，避免迟到的回复被下一次调用接收。
     if not select.select([browser], [], [], 23)[0]:
         raise SystemExit(1)

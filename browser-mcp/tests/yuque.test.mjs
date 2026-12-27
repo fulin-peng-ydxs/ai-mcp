@@ -73,7 +73,7 @@ test('identity, membership, paths and doc must match', async () => {
   assert.equal((await read({adapter:'yuque',tool:'delete_doc',args:arg})).error,'bad_request');
 });
 
-test('login, HTTP failures, invalid JSON, empty vs incomplete lists', async () => {
+test('login, HTTP failures, invalid JSON and declared totals for empty lists', async () => {
   for (const [r,error] of [[new Response('',{status:401}),'login_required'],
     [new Response('',{status:403}),'forbidden'],[new Response('',{status:429}),'rate_limited'],
     [new Response('<html>'),'login_required'],[new Response('{',{headers:{'content-type':'application/json'}}),'invalid_response']]) {
@@ -83,19 +83,33 @@ test('login, HTTP failures, invalid JSON, empty vs incomplete lists', async () =
   for (const total of [0,5]) {
     mock(json([],{total}));
     const reply = await read({adapter:'yuque',tool:'list_docs',args:arg});
-    assert.equal(reply.data.complete,total===0);
+    assert.equal(reply.data.reported_total,total);
+    assert.equal(reply.data.reported_source,'meta');
   }
 });
 
-test('a -1 total uses the book count, never assumes a truncated or duplicate list is complete', async () => {
-  for (const [docs,complete] of [[[doc],true],[[],false],[[doc,doc],false]]) {
+test('a -1 total uses the shelf estimate and preserves all raw records for counting', async () => {
+  for (const docs of [[doc],[],[doc,doc]]) {
     mock(json(docs,{total:-1}));
     const answer = await read({adapter:'yuque',tool:'list_docs',args:arg});
-    assert.equal(answer.data.total_source,'book');
-    assert.equal(answer.data.total,1);
-    assert.equal(answer.data.complete,complete);
+    assert.equal(answer.data.reported_source,'book');
+    assert.equal(answer.data.reported_total,1);
     assert.equal(answer.data.docs.length,docs.length);
   }
   mock(json([doc],{total:-2}));
   assert.deepEqual(await read({adapter:'yuque',tool:'list_docs',args:arg}),{error:'invalid_response'});
+});
+
+test('missing shelf count is unknown and a mixed book response is rejected before counting',async()=>{
+  const uncounted={...book,items_count:undefined};
+  const get=async path=>{
+    if(path==='mine/book_stacks') return {data:[{books:[uncounted]}]};
+    if(path==='docs') return {data:[doc],meta:{total:-1}};
+  };
+  const {default:yuque}=await import('../extension/adapters/yuque.mjs');
+  const data=await yuque.execute({tool:'list_docs',args:arg,account:'someone',get});
+  assert.equal(data.reported_total,null);
+  assert.equal(data.reported_source,'unknown');
+  mock(json([doc,{...doc,book_id:8}],{total:1}));
+  assert.deepEqual(await read({adapter:'yuque',tool:'list_docs',args:arg}),{error:'out_of_scope'});
 });

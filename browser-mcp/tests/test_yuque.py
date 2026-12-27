@@ -30,8 +30,11 @@ class TestServer(unittest.TestCase):
         for tool in tools["tools"]:
             self.assertEqual(tool["inputSchema"],TOOLS[tool["name"].removeprefix("yuque_")]["inputSchema"])
         self.assertEqual(init["protocolVersion"], "2024-11-05")
-        self.assertEqual(len(tools["tools"]), 6)
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools["tools"]))
+        self.assertEqual(len(tools["tools"]), 14)
+        self.assertEqual([t["name"] for t in tools["tools"] if not t["annotations"]["readOnlyHint"]],
+                         ["yuque_update_doc", "yuque_create_doc", "yuque_create_directory",
+                          "yuque_move_doc", "yuque_rename_doc", "yuque_copy_doc", "yuque_delete_doc",
+                          "yuque_restore_doc"])
         self.assertTrue(unknown["isError"])
 
     def test_params(self):

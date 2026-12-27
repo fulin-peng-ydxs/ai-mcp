@@ -18,7 +18,22 @@ export async function build(root, verify=false) {
     if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error('Invalid adapter filename: '+file);
     const {default:source} = await import(new URL('extension/adapters/'+file,root));
     const adapter = define(name, source);
-    hosts.add(new URL(adapter.base).origin+'/*');
+    const origin = new URL(adapter.base).origin;
+    hosts.add(origin+'/*');
+    if (adapter.csrfCookie && !manifest.permissions.includes('cookies')) {
+      manifest.permissions.push('cookies');
+    }
+    if (adapter.uploadPage) {
+      const {path,query}=adapter.uploadPage;
+      if (!/^\/(?:\*\/)*\*$/.test(path) || !/^[a-z_]+$/.test(query)) throw Error('Invalid upload page');
+      const script=name+'-upload.js';
+      await readFile(new URL('extension/'+script,root),'utf8');
+      if (!manifest.permissions.includes('tabGroups')) manifest.permissions.push('tabGroups');
+      (manifest.content_scripts??=[]).push({
+        matches:[origin+path], include_globs:[origin+path+'?'+query+'=*'],
+        js:[script],run_at:'document_start',all_frames:false
+      });
+    }
     catalog[name] = Object.entries(adapter.tools).map(([name, desc]) => ({name,...desc}));
     for (const tool of Object.keys(adapter.tools)) {
       const key = name+'_'+tool;

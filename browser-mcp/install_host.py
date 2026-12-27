@@ -17,7 +17,7 @@ def install():
     path = Path.home() / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = path / (HOST + ".json")
-    config = dict(name=HOST, description="Local browser read-only bridge", type="stdio",
+    config = dict(name=HOST, description="Local browser MCP bridge", type="stdio",
                   path=str(ROOT / "native.py"),
                   allowed_origins=["chrome-extension://" + extension_id + "/"])
     if target.is_symlink():

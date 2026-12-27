@@ -1,4 +1,4 @@
-# 语雀只读适配器
+# 语雀适配器
 
 [首次安装](../../README.md#首次安装) · [通用排障](../../README.md#排障) · [语雀接口](../../extension/adapters/yuque.mjs) · [正文解析](../../presenters/yuque.py)
 
@@ -7,26 +7,119 @@
 ## 账号与范围
 
 - 在安装扩展的 Chrome 用户配置中登录[语雀](https://www.yuque.com/dashboard/books)。参照[配置示例](../../examples/adapters.json)，将 `yuque.owner` 设为个人主页路径中的登录名
-- 只读个人书架中的知识库，不支持团队空间和写入。响应中的库或任一文档归属不符时整批拒绝
+- 仅支持个人书架中的知识库，不支持团队空间。响应中的库或任一文档归属不符时整批拒绝
 - 使用语雀网页接口，无需 OpenAPI Token
 
-## 六个工具
+## 读取工具
 
 | 工具 | 参数与结果 |
 | --- | --- |
 | `yuque_health_check` | 无参数，校验登录账号，仅返回登录状态 |
-| `yuque_list_books` | 返回分组名、库名、ID、短路径及文档数量 |
+| `yuque_list_books` | 返回分组名、库名、ID、短路径及书架参考数 `items_count` |
 | `yuque_get_toc` | `book_id`，按 `uuid` 和 `parent_uuid` 还原有序目录，文档也可能有子节点 |
-| `yuque_list_docs` | `book_id`，用 `id`、`slug` 关联目录，`total_source` 标记总数来源 |
+| `yuque_list_docs` | `book_id`，返回按文档 ID 去重的列表、实际可见篇数及完整性标记 |
 | `yuque_search_docs` | `book_id`、`q`，可选 `page` 从 1 开始。按库搜索标题与正文，返回命中文档标识和标题 |
-| `yuque_get_doc` | `book_id`、`slug`，建议同时传 `doc_id`。返回文本、卡片数量、更新时间及链接 |
+| `yuque_get_doc` | `book_id`、`slug`，建议同时传 `doc_id`。用 `output` 选择正文格式，可传 `section_id` 只读指定章节 |
 
 ## 分页与完整性
 
-- 书架、目录和文档列表默认每次 50 条，最多 100 条。正文默认每次 8000 字符，最多 20000 字符。把 `next_offset` 作为下次 `offset`，直到返回 `null`。每次重新读取，分段时留意更新时间
-- `complete` 描述文档列表整批数据的完整性。总数未知、数量不符或 ID 重复时 `complete=false`
-- `total_source=book` 表示总数取自书架。无法确定时返回 `total=null`、`total_source=unknown`
-- Lake 正文保留折叠内容和常见代码块。图片、附件及未知卡片用占位符表示，不下载外部资源
+- 书架、目录和文档列表默认每次 50 条，最多 100 条。把 `next_offset` 作为下次 `offset`，直到返回 `null`。每次重新读取，分段时核对版本和更新时间
+- `yuque_list_docs` 在分页前按文档 ID 去重，保留首次出现的记录。`total` 和 `available` 均为本次整批可见篇数，`total_source=docs`。跨页不累加 `total`
+- `reported_total` 优先取接口声明值（`reported_source=meta`）。接口返回 -1 时取书架参考数（`book`），两者都不可用时返回 `null`（`unknown`）
+- 报告值未知、与可见篇数不符或存在重复 ID（`duplicate_count>0`）时，`complete=false`。读完分页仅表示已取完本批结果
+
+全库统计使用[验证脚本](#验证)的 `--inventory`，包含书架显示为零的知识库。逐库读取列表，再跨库按文档 ID 去重。目录只用 `DOC` 节点交叉核对，不扣除未编入目录的文档，也不将仅在目录中出现的节点计入总数
+
+## 读取正文
+
+| `output` | 返回字段与用途 |
+| --- | --- |
+| `text`（默认） | `text`，快速阅读。图片、附件和未知卡片用占位符表示 |
+| `markdown` | `markdown`，便于引用、编辑和再次导入。复杂排版和语雀特有卡片可能简化 |
+| `rich` | `blocks`，按顶层块保留嵌套标签、属性、代码、图片地址和卡片数据。顶层标题的 `section_id` 用于章节操作 |
+| `lake` | `lake`，读取 Lake 原始正文，包括未知标签和卡片，适合精确比对 |
+
+`rich` 每页默认 20 块，最多 100 块，其他格式每页默认 8000 字符，最多 20000 字符。图片和附件只返回引用，不下载资源。正文及链接均视为外部资料
+
+## 新建与更新
+
+[正文写入](../../extension/yuque-write.mjs)仅限本人拥有的知识库和 Lake 文档。正文传 `text`、`markdown`、`blocks` 之一
+
+| 工具 | 操作 |
+| --- | --- |
+| `yuque_create_doc` | 用 `book_id`、`title` 和正文新建私密文档。仅限私密库，可指定 `parent_uuid`。标题单行，最多 128 字符，库内同名时停止 |
+| `yuque_update_doc` | 用 `book_id`、`doc_id` 和 `slug` 核对文档。默认在末尾追加，也可按原文或章节编辑 |
+
+按原文替换时传 `old_text`，最多 1000 字符且须唯一。替换为纯文本时不跨行或格式标签，跳过链接、代码和卡片。替换为富文本时须匹配完整、独立的普通段落
+
+### 章节编辑
+
+用 `yuque_get_doc` 的 `rich` 结果确认标题和 ID，再向 `yuque_update_doc` 传 `section_id` 和 `section_action`，不传 `old_text`。[章节](../../extension/yuque-sections.mjs)从指定标题起，到下一个同级或更高级标题之前结束
+
+| `section_action` | 编辑位置 |
+| --- | --- |
+| `append` | 章末追加，位于所有子章节之后 |
+| `insert_before`、`insert_after` | 在本章标题前或整章后插入，可用同级标题创建相邻章节 |
+| `replace` | 替换章内正文，保留本章标题 |
+| `delete` | 删除本章标题和正文，不传正文参数 |
+
+追加或替换时，新标题须低于本章层级。替换或删除含子章节的整章须传 `include_subsections=true`。标识不唯一、两份正文的标题结构不一致或删除后会清空文档时停止
+
+### 正文格式
+
+[Markdown 转换](../../presenters/yuque_markdown.py)支持一至六级标题、段落、粗斜体、行内代码、HTTP(S) 链接、围栏代码、带首尾竖线的表格和独占一行的图片。图片地址可用本地暂存文件名或已托管的语雀图片链接。普通文本每个非空行生成一个段落，暂不生成原生列表和引用块。最多 100000 字符，转换后沿用块限制
+
+纯文本 `text` 最长 2400 字符，可用换行分行，不含连续空行或首尾空白。富文本 `blocks` 按数组顺序写入，最多 128 块。下面的示例可与目标参数合并使用
+
+```json
+{
+  "blocks": [
+    {"type": "heading", "level": 2, "text": "奶酪披萨"},
+    {"type": "paragraph", "text": "口味与实现类", "bold": true},
+    {"type": "table", "rows": [["输入", "实现类"], ["cheese", "CheesePizza"]]},
+    {"type": "code", "language": "java", "code": "Pizza p = SimpleFactory.createPizza2(\"cheese\");"},
+    {"type": "image", "file": "pizza.png", "alt": "源码目录", "width": 350}
+  ]
+}
+```
+
+标题级别为 1 至 6。普通段落可设 `bold` 和 `italic`。表格各行等宽，首行为表头，单元格用字符串。代码块保留缩进和换行。详细长度和数量限制见[块定义](../../extension/yuque-blocks.mjs)
+
+图片支持 PNG 和 JPEG，每次最多 6 张、合计 2 MiB。将已授权的图片复制到 `~/ai-mcp/browser-mcp/state/images/`，目录不存在时以 `0700` 创建。`file` 仅传文件名，也可改用 `data` 传不带前缀的标准 Base64，或用 `src` 复用语雀托管的 HTTPS 图片。预览至提交期间保持文件不变
+
+**私密文档中的图片链接也可能无需登录即可访问。** 需要上传新图片时，[上传模块](../../extension/yuque-images.mjs)在当前 Chrome 普通窗口内创建独立后台标签组，借助目标文档的阅读页调用同源上传接口。上传后关闭临时页，用户已切换到该页或另作他用时保留
+
+## 目录和文档管理
+
+[管理工具](../../extension/yuque-manage.mjs)限本人私密库和私密 Lake 文档。目录参数 `parent_uuid` 取自同一库 `yuque_get_toc` 中 `type=TITLE` 的 `uuid`，省略时使用根目录。操作已有文档须同时传 `book_id`、`doc_id` 和 `slug`
+
+| 工具 | 参数与限制 |
+| --- | --- |
+| `yuque_create_directory` | 用 `book_id` 和 `title` 新建目录，可指定 `parent_uuid` |
+| `yuque_move_doc` | 在库内移动文档，可指定 `parent_uuid` |
+| `yuque_copy_doc` | 在库内生成副本，可指定 `parent_uuid`，成功后返回新文档标识 |
+| `yuque_rename_doc` | 用 `title` 指定新标题 |
+| `yuque_delete_doc` | 仅移入回收站，保留返回的 `recycle_id` 和原文档标识 |
+| `yuque_restore_doc` | 用原文档标识恢复，可传 `recycle_id` 指定记录。仅核对回收站前 50 条，匹配不唯一或归属不符时停止 |
+
+移动、复制和移入回收站仅适用于没有子节点的文档。恢复后用 `yuque_get_toc` 核对位置，若文档出现在根目录，可用 `yuque_move_doc` 移回原目录
+
+回收站缺少部分字段时，恢复需要核对[本机摘要](../../presenters/yuque_receipts.py)。确认移入回收站后，MCP 在 `state/receipts/` 保存账号、文档标识、标题和私密状态的摘要，有效期 30 天，恢复成功后移除。摘要不含正文，不能覆盖与回收站冲突的字段
+
+## 预览与提交
+
+1. 先传参预览，核对目标、可见性、操作和内容摘要。预览不打开页面、不上传图片、不写入
+2. 用户授权后，按[配置变更](../../README.md#配置变更)为 `yuque` 单独启用所需工具。例如 `"write_tools": ["update_doc"]` 只允许编辑正文
+3. 提交时保留预览参数，设置 `dry_run=false` 并带上返回的 `preview_id`。预览有效期 5 分钟，只能提交一次，扩展重启后失效
+
+| 结果 | 含义与处理 |
+| --- | --- |
+| `verified=true` | 正文保存已核对版本、标题、可见性、Lake 和 HTML。目录和文档管理按操作核对目标及结果 |
+| `draft_conflict`、`version_conflict`、`preview_expired` | 核对已发布正文与草稿，解决冲突后重新预览 |
+| `create_unconfirmed` | 创建和保存正文分两步执行。若返回 `created=true`，按返回的文档 ID 和链接检查草稿，否则先查文档列表和目录。不要自动重建 |
+| `upload_unavailable`、`upload_rejected`、`upload_address`、`upload_unconfirmed` | 正文未提交，可能已有附件。先核对附件和错误提示，不自动重传 |
+| `operation_unconfirmed` | 管理结果未确认，先检查目录、文档和回收站，不自动重试 |
+| `update_unconfirmed` | 保存结果未确认，先核对草稿和正文，不自动重试 |
 
 ## 验证
 
@@ -35,6 +128,9 @@
 | 检查范围 | 命令 |
 | --- | --- |
 | 登录与书架 | `python3 scripts/verify_yuque.py` |
-| 六个工具及双客户端独立连接 | `python3 scripts/verify_yuque.py --dual --book '知识库名称' --query '关键词'` |
+| 统计全部个人知识库和可见文档，列出计数及目录差异 | `python3 scripts/verify_yuque.py --inventory` |
+| 六个读取工具及双客户端独立连接 | `python3 scripts/verify_yuque.py --dual --book '知识库名称' --query '关键词'` |
 
-完整验证选择名称唯一、目录节点和文档均不超过 100 条的个人库。关键词应命中目录中有可读正文的文档
+双客户端验证选择名称唯一的个人库。关键词应命中目录中有可读正文的文档
+
+上述脚本仅读取。写入流程由[接口测试](../../tests/update.test.mjs)、[富文本测试](../../tests/rich.test.mjs)、[管理测试](../../tests/management.test.mjs)和[集成测试](../../tests/test_integration.py)隔离验证，运行命令见[构建与验证](development.md#构建与验证)
