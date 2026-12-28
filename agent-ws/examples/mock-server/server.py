@@ -1,8 +1,8 @@
 """Codex WebSocket 本地测试对端。只转发页面明确提交的任务。"""
 import argparse
 import asyncio
-from collections import OrderedDict
-from datetime import datetime
+import secrets
+import sqlite3
 from http import HTTPStatus
 import json
 from pathlib import Path
@@ -17,18 +17,20 @@ MCP = ROOT.parents[1] / ".codex-mcp" / "websocket"
 sys.path.insert(0, str(MCP))
 from bridge import request, encode
 from trust import Trust
+from journal import Journal
+import pairing
 
 
 class Console:
-    def __init__(self, port, state=ROOT.parents[1]/"state"):
+    def __init__(self, port, state=ROOT.parents[1]/"state", tenant=""):
         self.host = f"127.0.0.1:{port}"
         self.origin = "http://" + self.host
         self.worker = None
         self.registration = None
         self.pages = set()
-        self.jobs = OrderedDict()
-        self.trust = Trust(state, f"ws://{self.host}/ws", self.status)
-        self.owners = {}
+        self.panel_token = secrets.token_urlsafe(32)
+        self.trust = Trust(state, f"ws://{self.host}/ws", self.status, tenant)
+        self.journal = Journal(state / f"mock-{self.trust.namespace}.sqlite")
 
     def online(self):
         return self.worker is not None and self.trust.allowed(self.worker)
@@ -37,7 +39,7 @@ class Console:
         await self.notify(dict(type="status", online=self.online(), trust=self.trust.view()))
 
     def route(self, conn, req):
-        # 只有本机页面可发任务。MCP 是无 Origin 的非浏览器客户端。
+        # Host 和 Origin 只用于过滤来源，管理连接还须单独认证。
         if req.headers.get_all("Host") != [self.host]:
             return conn.respond(HTTPStatus.FORBIDDEN, "Invalid host")
         if req.path in ("/", "/index.html"):
@@ -58,23 +60,37 @@ class Console:
         if req.headers.get("Upgrade", "").lower() != "websocket":
             return conn.respond(HTTPStatus.BAD_REQUEST, "WebSocket required")
 
+    async def send_page(self, page, data):
+        # 慢页面不能拖住配对、撤销或业务回执。重新登录后可从持久化快照恢复。
+        try:
+            await asyncio.wait_for(page.send(data), 3)
+        except TimeoutError:
+            self.pages.discard(page)
+            await page.close(1013, "slow_panel")
+        except ConnectionClosed:
+            self.pages.discard(page)
+
     async def notify(self, event):
         if self.pages:
             data = encode(event)
-            await asyncio.gather(*(page.send(data) for page in self.pages.copy()), return_exceptions=True)
-
-    async def record(self, packet):
-        job = self.jobs[packet["id"]]
-        event = dict(type="packet", time=datetime.now().isoformat(timespec="milliseconds"), data=packet)
-        job.append(event)
-        await self.notify(event)
+            await asyncio.gather(*(self.send_page(page, data) for page in self.pages.copy()))
 
     async def handle_panel(self, ws):
+        try:
+            login = await pairing.frame(ws, 5)
+            token = login.get("token")
+            if (login.get("type") != "login" or not isinstance(token, str) or not token.isascii()
+                    or not secrets.compare_digest(token, self.panel_token)):
+                raise pairing.AuthError("panel_unauthorized")
+        except (pairing.AuthError, TimeoutError):
+            return await ws.close(4401, "panel_unauthorized")
+        except ConnectionClosed:
+            return
         self.pages.add(ws)
         try:
             await ws.send(encode(dict(type="snapshot", online=self.online(), trust=self.trust.view(),
                                       registration=self.registration if self.online() else None,
-                                      events=[e for job in self.jobs.values() for e in job])))
+                                      events=self.journal.snapshot())))
             async for raw in ws:
                 try:
                     # MCP 的校验函数返回队列正文，在线路上还需要 task 类型。
@@ -82,7 +98,10 @@ class Console:
                     if isinstance(data, dict) and data.get("type") == "trust":
                         try:
                             if not await self.trust.decide(data):
-                                await ws.send(encode(dict(type="notice", message="配对状态已变化，请核对当前设备。")))
+                                message = ("配对已生效，如需停止请撤销信任。"
+                                           if data.get("action") == "cancel" and self.trust.status == "trusted"
+                                           else "配对状态已变化，请核对当前设备。")
+                                await ws.send(encode(dict(type="notice", message=message)))
                         except OSError:
                             await ws.send(encode(dict(type="notice", message="保存信任状态失败，请检查本地目录权限。")))
                         continue
@@ -95,32 +114,24 @@ class Console:
                 if not self.online():
                     await ws.send(encode(dict(type="notice", message="Codex 已断开，本次未发送。")))
                     continue
-                if key in self.jobs:
-                    await ws.send(encode(dict(type="notice", message="任务 ID 已存在，请生成新 ID。")))
-                    continue
-                # 仅在内存保留最近 100 条，未完成的请求不能被移除。
-                if len(self.jobs) >= 100:
-                    old = next((k for k, v in self.jobs.items() if v and
-                                v[-1]["data"]["type"] in ("ack", "error")), None)
-                    if not old:
-                        await ws.send(encode(dict(type="notice", message="有 100 个任务未完成，请稍后再发。")))
-                        continue
-                    del self.jobs[old]
-                    del self.owners[old]
-                else:
-                    old = None
-                self.jobs[key] = []
-                self.owners[key] = self.trust.binding
-                if old:
-                    await self.notify(dict(type="forget", id=old))
-                await self.record(task)
                 try:
-                    if worker is not self.worker or not self.online():
-                        await self.notify(dict(type="notice", message="执行端已变化，未派发该任务。"))
-                        continue
+                    old, event = self.journal.reserve(task, self.trust.binding)
+                except ValueError as exc:
+                    await ws.send(encode(dict(type="notice", message=str(exc))))
+                    continue
+                except sqlite3.Error:
+                    await ws.send(encode(dict(type="notice", message="任务记录保存失败，未派发。")))
+                    continue
+                # 归属提交后到发起发送之间不让出执行权，避免切换执行端。
+                try:
                     await worker.send(encode(task))
                 except ConnectionClosed:
                     await self.notify(dict(type="notice", message=f"{key} 发送状态不明，请核对原会话后再试。"))
+                if old:
+                    await self.notify(dict(type="forget", id=old))
+                await self.notify(event)
+        except ConnectionClosed:
+            pass
         finally:
             self.pages.discard(ws)
 
@@ -152,22 +163,30 @@ class Console:
                     self.registration = packet
                     await self.notify(packet)
                     continue
-                if not isinstance(key, str) or key not in self.jobs:
-                    if kind == "error" and key is None:
-                        await self.notify(dict(type="notice", message="Codex 拒绝了消息，未提供任务 ID。"))
+                if kind == "error" and key is None:
+                    await self.notify(dict(type="notice", message="Codex 拒绝了消息，未提供任务 ID。"))
                     continue
-                if self.owners[key] != self.trust.binding:
-                    return await ws.close(1008, "wrong_owner")
-                history = self.jobs[key]
-                if kind not in ("accepted", "result", "error"):
+                if not isinstance(key, str) or kind not in ("accepted", "result", "error"):
                     continue
-                if not any(e["data"]["type"] == kind for e in history):
-                    await self.record(packet)
+                binding = self.trust.binding
+                try:
+                    event = self.journal.record(packet, binding)
+                except ValueError as exc:
+                    if str(exc) == "wrong_owner":
+                        await self.notify(dict(type="notice", message="收到无归属或归属不符的消息，未确认。"))
+                        continue
+                    return await ws.close(1008, "result_conflict")
+                if event:
+                    await self.notify(event)
                 if kind == "result" and self.trust.allowed(ws):
+                    # result 已提交。重复投递时仍须重发 ACK，但事件只记录一次。
                     ack = dict(type="ack", id=key)
                     await ws.send(encode(ack))
-                    if history[-1]["data"]["type"] != "ack":
-                        await self.record(ack)
+                    event = self.journal.record(ack, binding)
+                    if event:
+                        await self.notify(event)
+        except sqlite3.Error:
+            await ws.close(1011, "journal_error")
         except ConnectionClosed:
             # 撤销、策略拒绝和异常断线同样释放本次会话。
             pass
@@ -181,15 +200,24 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=1897)
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--tenant", default="", help="本机演示使用的固定 Tenant-Id")
     args = parser.parse_args()
-    console = Console(args.port)
+    if not args.tenant.isascii() or args.tenant.strip() != args.tenant or not args.tenant.isprintable():
+        parser.error("invalid tenant")
+    console = Console(args.port, tenant=args.tenant)
     async with serve(console.handle, "127.0.0.1", args.port, process_request=console.route,
                      max_size=None, server_header=None):
-        print(f"模拟服务已启动   {console.origin}/   按 Ctrl+C 停止", flush=True)
-        if args.open:
-            webbrowser.open(console.origin + "/")
-        # 由上下文管理器统一关闭监听和已建立的 WebSocket。
-        await asyncio.Future()
+        # 片段不会出现在 HTTP 请求中。无浏览器时只把入口写入同一用户的私有文件。
+        link = console.origin + "/#" + console.panel_token
+        entry = console.trust.folder / f"panel-{args.port}.json"
+        pairing.write_json(entry, dict(url=link))
+        try:
+            print(f"模拟服务已启动，管理入口保存在 {entry}，按 Ctrl+C 停止", flush=True)
+            if args.open:
+                webbrowser.open(link)
+            await asyncio.Future()
+        finally:
+            entry.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

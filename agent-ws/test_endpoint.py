@@ -76,7 +76,7 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(b, "network", asyncio.Event().wait):
             b.acquire("a")
             b.online = True
-            self.assertEqual(b.db_path.name,"queue.sqlite")
+            self.assertNotEqual(b.db_path.name,"queue.sqlite")
             for i in ("1","2"):
                 b.receive(encode(dict(type="task", id=i, prompt="test")))
             await b.next("a")

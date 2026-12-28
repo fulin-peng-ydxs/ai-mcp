@@ -19,6 +19,11 @@ def isolated_store(case):
     fixture = patch.object(pairing, "system_store", Store)
     fixture.start()
     case.addCleanup(fixture.stop)
+    async def worker(folder, request):
+        return pairing.key_operation(folder, request)
+    runner = patch.object(pairing, "run_worker", worker)
+    runner.start()
+    case.addCleanup(runner.stop)
     return values
 
 
@@ -38,7 +43,7 @@ async def accept_agent(ws, folder, url=None):
     local = not url
     url = url or "ws://"+ws.request.headers["Host"]+ws.request.path
     hello = await pairing.frame(ws, 4)
-    binding = pairing.check_hello(hello, url)
+    binding = pairing.check_hello(hello, url, pairing.endpoint_id("test"))
     info = pairing.public_info(folder)
     assert binding["agentId"] == info["agentId"]
     assert pairing.fingerprint(binding["publicKey"]) == info["fingerprint"]
@@ -52,4 +57,4 @@ async def accept_agent(ws, folder, url=None):
     proof = await pairing.frame(ws, 4)
     pairing.verify(hello, challenge, proof)
     pairing.write_json(record, binding)
-    await ws.send(json.dumps(dict(type="authenticated",nonce=challenge["nonce"])))
+    await ws.send(json.dumps(dict(type="authenticated",nonce=challenge["nonce"],scopeId=binding["scopeId"])))

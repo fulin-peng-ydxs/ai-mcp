@@ -8,8 +8,10 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,9 +19,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 SERVICE = "agent-ws/ed25519/v1"
-VERSION = "agent-ws/1"
+VERSION = "agent-ws/2"
+KEY_SECONDS = 12
+APPROVAL_SECONDS = 600
 CHALLENGE_SECONDS = 30
-REFUSALS = {"rejected", "revoked", "identity_conflict", "busy", "expired", "cancelled", "invalid_proof"}
+REFUSALS = {"scope_mismatch", "rejected", "revoked", "identity_conflict", "busy", "expired", "cancelled", "invalid_proof"}
 
 
 class AuthError(Exception):
@@ -94,7 +98,7 @@ def public_info(folder):
 
 def identity(folder, agent_id):
     """仅持有监听锁的进程调用。凭据缺失或损坏时不能替换已配对身份。"""
-    # 取消 asyncio 不能中断已经进入系统钥匙串的线程。避免新监听者同时创建另一把私钥。
+    # 即使旧监听异常退出，也不允许两个子进程同时创建同一安装的私钥。
     with (folder / "key-store.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return _identity(folder, agent_id)
@@ -140,6 +144,59 @@ def sign_challenge(folder, info, message):
     return key.sign(message)
 
 
+def key_operation(folder, request):
+    if "message" not in request:
+        return ensure_identity(folder, request["agentId"])
+    return b64(sign_challenge(folder, request["info"], request["message"].encode("ascii")))
+
+
+def worker_command():
+    return sys.executable, "-I", "-B", str(Path(__file__).resolve())
+
+
+async def run_worker(folder, request):
+    # 钥匙串弹窗或系统服务可能不返回。隔离在短命进程，超时和取消都要回收进程及文件锁。
+    process = await asyncio.create_subprocess_exec(
+        *worker_command(), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        data = json.dumps([str(folder), request]).encode()
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(data), KEY_SECONDS)
+        except TimeoutError:
+            raise AuthError("key_store_timeout") from None
+        if process.returncode:
+            raise AuthError("key_store_error")
+        try:
+            answer = json.loads(output)
+            if "error" in answer:
+                raise AuthError(answer["error"])
+            return answer["result"]
+        except (ValueError, TypeError, KeyError):
+            raise AuthError("key_store_error") from None
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+
+async def sign_connected(ws, folder, info, message):
+    signer = asyncio.create_task(run_worker(folder, dict(info=info, message=message.decode("ascii"))))
+    closed = asyncio.create_task(ws.wait_closed())
+    try:
+        done, _ = await asyncio.wait((signer, closed), return_when=asyncio.FIRST_COMPLETED)
+        if closed in done:
+            raise AuthError("offline")
+        return signer.result()
+    finally:
+        signer.cancel()
+        closed.cancel()
+        await asyncio.gather(signer, closed, return_exceptions=True)
+
+
 def endpoint_id(url):
     return hashlib.sha256(url.encode()).hexdigest()
 
@@ -149,7 +206,8 @@ def check_hex(value):
         raise AuthError("invalid_frame")
 
 
-def check_hello(msg, endpoint):
+def check_hello(msg, endpoint, scope):
+    check_hex(scope)
     if (set(msg) != {"type","protocol","agentType","agentId","publicKey","clientNonce"}
             or msg["type"] != "hello" or msg["protocol"] != VERSION or msg["agentType"] != "CODEX"):
         raise AuthError("invalid_frame")
@@ -164,18 +222,20 @@ def check_hello(msg, endpoint):
         raise AuthError("invalid_frame")
     check_hex(msg["clientNonce"])
     decode(msg["publicKey"], 32)
-    return dict(agentId=uid, publicKey=msg["publicKey"], endpoint=endpoint_id(endpoint))
+    return dict(agentId=uid, publicKey=msg["publicKey"], endpoint=endpoint_id(endpoint), scopeId=scope)
 
 
 def transcript(hello, challenge):
     # 固定顺序的 ASCII 数组避免不同语言序列化 JSON 对象时产生歧义。
-    fields = [VERSION, challenge["purpose"], challenge["endpoint"], hello["agentType"],
+    fields = [VERSION, challenge["purpose"], challenge["endpoint"], challenge["scopeId"],
+              hello["agentType"],
               hello["agentId"], hello["publicKey"], hello["clientNonce"], challenge["nonce"]]
     return json.dumps(fields, separators=(",", ":")).encode("ascii")
 
 
 def challenge_for(binding, purpose):
-    return dict(type="challenge", purpose=purpose, endpoint=binding["endpoint"], nonce=secrets.token_hex(32))
+    return dict(type="challenge", purpose=purpose, endpoint=binding["endpoint"],
+                scopeId=binding["scopeId"], nonce=secrets.token_hex(32))
 
 
 def verify(hello, challenge, proof):
@@ -213,25 +273,28 @@ def check_denied(msg):
         raise AuthError(code if isinstance(code, str) and code in REFUSALS else "denied")
 
 
-async def authenticate(ws, folder, url, info, report):
+async def authenticate(ws, folder, url, info, report, route, pinned=None):
     hello = dict(type="hello", protocol=VERSION, agentType="CODEX", clientNonce=secrets.token_hex(32), **info)
-    binding = check_hello(hello, url)
-    path = folder / ("pair-" + binding["endpoint"] + ".json")
-    saved = read_json(path)
-    if saved and saved != binding:
-        raise AuthError("identity_conflict")
     report("authenticating")
     await ws.send(json.dumps(hello))
     msg = await frame(ws)
     if msg == {"type": "pending"}:
         report("pending")
         # 人工核对期间只有 WebSocket 保活，连接断开或调度取消会立即中止等待。
-        msg = await frame(ws, None)
+        msg = await frame(ws, APPROVAL_SECONDS + 5)
     check_denied(msg)
-    if (set(msg) != {"type","purpose","endpoint","nonce"} or msg["type"] != "challenge"
-            or msg["purpose"] not in ("pair","auth") or msg["endpoint"] != binding["endpoint"]):
+    if (set(msg) != {"type","purpose","endpoint","scopeId","nonce"} or msg["type"] != "challenge"
+            or msg["purpose"] not in ("pair","auth") or msg["endpoint"] != endpoint_id(url)):
         raise AuthError("invalid_challenge")
     check_hex(msg["nonce"])
+    binding = check_hello(hello, url, msg["scopeId"])
+    # 账号切换与凭据刷新分开。一个监听周期内禁止把未完成的任务切到另一个范围。
+    if pinned and pinned != msg["scopeId"]:
+        raise AuthError("scope_changed")
+    path = folder / f"pair-{route}-{msg['scopeId']}.json"
+    saved = read_json(path)
+    if saved and saved != binding:
+        raise AuthError("identity_conflict")
     if msg["purpose"] == "auth" and not saved:
         raise AuthError("binding_missing")
     if urlsplit(url).scheme == "ws":
@@ -247,9 +310,26 @@ async def authenticate(ws, folder, url, info, report):
                 write_json(path, binding)
             except OSError as exc:
                 raise AuthError("save_failed") from exc
-    signature = await asyncio.to_thread(sign_challenge, folder, info, transcript(hello, msg))
-    await ws.send(json.dumps(dict(type="proof", nonce=msg["nonce"], signature=b64(signature))))
+    report("signing")
+    signature = await sign_connected(ws, folder, info, transcript(hello, msg))
+    await ws.send(json.dumps(dict(type="proof", nonce=msg["nonce"], signature=signature)))
     reply = await frame(ws)
     check_denied(reply)
-    if reply != dict(type="authenticated", nonce=msg["nonce"]):
+    if reply != dict(type="authenticated", nonce=msg["nonce"], scopeId=msg["scopeId"]):
         raise AuthError("invalid_receipt")
+    return binding
+
+
+if __name__ == "__main__":
+    # 只通过匿名管道返回公钥信息、签名或固定错误码，私钥不离开子进程。
+    # 主监听进程被强制接管后，子进程也不能无限占用凭据锁。
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(KEY_SECONDS + 2)
+    directory, operation = json.load(sys.stdin)
+    try:
+        result = dict(result=key_operation(Path(directory), operation))
+    except AuthError as error:
+        result = dict(error=str(error))
+    except OSError:
+        result = dict(error="key_store_error")
+    json.dump(result, sys.stdout)

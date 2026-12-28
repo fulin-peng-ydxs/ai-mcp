@@ -90,7 +90,9 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
         ws = await asyncio.wait_for(self.connections.get(), 4)
         await self.rpc(self.old, "release")
         await asyncio.wait_for(ws.wait_closed(), 3)
-        db = sqlite3.connect(self.status.parent / json.loads(self.status.read_text())["queue"])
+        # 启动只打开未绑定的空库，真实任务库要等本次认证成功后才能打开。
+        from endpoint import queue_file
+        db = sqlite3.connect(queue_file(self.status.parent, self.env["WS_URL"], pending=True))
         self.addCleanup(db.close)
         db.execute("BEGIN EXCLUSIVE")
         # 暂停在 SQLite 初始化中，尚未发出第一次心跳。

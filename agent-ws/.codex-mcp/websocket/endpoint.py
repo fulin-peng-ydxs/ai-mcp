@@ -175,10 +175,26 @@ def handshake_headers(settings):
     return headers
 
 
-def queue_file(folder, url):
-    """按完整 URL 隔离收件、结果和去重记录。旧数据库只供升级前的地址使用。"""
-    key = hashlib.sha256(url.encode()).hexdigest()
-    legacy = folder / "legacy-url.sha256"
-    if legacy.exists() and legacy.read_text().strip() == key:
-        return folder / "queue.sqlite"
-    return folder / f"queue-{key}.sqlite"
+def route_id(url, headers=None):
+    # 路由提示仅作额外隔离。授权依据始终是服务端确认的 scopeId，不能使用可轮换的令牌。
+    tenant = next((v.strip() for k, v in (headers or {}).items() if k.lower() == "tenant-id"), "")
+    return hashlib.sha256(json.dumps([url, tenant], separators=(",", ":")).encode()).hexdigest()
+
+
+def binding_id(binding):
+    return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+
+
+def queue_file(folder, url, headers=None, *, binding=None, pending=False):
+    route = route_id(url, headers)
+    if binding:
+        key = binding_id(binding)
+    elif pending:
+        key = "unbound"
+    else:
+        # 仅供离线查看与管理。网络收发永远按本次已认证的绑定重新计算队列。
+        marker = folder / f"last-{route}.json"
+        key = json.loads(marker.read_bytes()) if marker.exists() else "unbound"
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}|unbound", key):
+            raise ValueError("invalid queue reference")
+    return folder / f"queue-{route}-{key}.sqlite"

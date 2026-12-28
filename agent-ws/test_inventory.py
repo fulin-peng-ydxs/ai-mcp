@@ -93,7 +93,7 @@ for line in sys.stdin:
             env = dict(WS_CODEX_BIN=str(self.binary),
                        WS_URL=f"ws://127.0.0.1:{peer.sockets[0].getsockname()[1]}/ws")
             b = Bridge(self.root,lambda:config(env))
-            self.addCleanup(b.db.close)
+            self.addCleanup(lambda:b.db.close())
             with patch("server.Bridge",return_value=b):
                 server = Server()
             async def report(**args):

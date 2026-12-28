@@ -9,10 +9,13 @@ import pairing
 
 
 class Trust:
-    def __init__(self, state, url, notify):
+    def __init__(self, state, url, notify, tenant=""):
         self.folder = state
         state.mkdir(mode=0o700, exist_ok=True)
-        self.path = state / ("mock-" + pairing.endpoint_id(url) + ".json")
+        self.tenant = tenant
+        self.scope = pairing.endpoint_id("mock/2/" + tenant)
+        self.namespace = pairing.endpoint_id(url + "#" + self.scope)
+        self.path = state / f"mock-{self.namespace}.json"
         self.url = url
         self.notify = notify
         self.record = pairing.read_json(self.path)
@@ -24,7 +27,7 @@ class Trust:
         self.revision = secrets.token_hex(16)
 
     def view(self):
-        info = dict(status=self.status, revision=self.revision)
+        info = dict(status=self.status, revision=self.revision, tenant=self.tenant)
         if self.binding:
             info.update(agentId=self.binding["agentId"],
                         fingerprint=pairing.fingerprint(self.binding["publicKey"]))
@@ -84,7 +87,7 @@ class Trust:
         # 等待人工审批时任何额外应用消息（含抢先提交的 proof）都不能被缓存到认证后处理。
         premature = asyncio.create_task(ws.recv())
         try:
-            done, _ = await asyncio.wait([premature, self.decision], timeout=600,
+            done, _ = await asyncio.wait([premature, self.decision], timeout=pairing.APPROVAL_SECONDS,
                                          return_when=asyncio.FIRST_COMPLETED)
             if premature in done:
                 raise pairing.AuthError("invalid_frame")
@@ -98,7 +101,10 @@ class Trust:
 
     async def admit(self, ws):
         hello = await pairing.frame(ws, 8)
-        binding = pairing.check_hello(hello, self.url)
+        # 演示端只接受启动时选定的租户。正式服务需从已鉴权的账号和租户得出 scopeId。
+        if ws.request.headers.get_all("Tenant-Id") != ([self.tenant] if self.tenant else []):
+            raise pairing.AuthError("scope_mismatch")
+        binding = pairing.check_hello(hello, self.url, self.scope)
         if self.binding and self.binding != binding:
             raise pairing.AuthError("identity_conflict")
         if self.status in ("revoked", "rejected"):
@@ -124,9 +130,11 @@ class Trust:
             raise pairing.AuthError("cancelled")
         if purpose == "pair":
             self.persist("trusted")
-        await ws.send(json.dumps(dict(type="authenticated", nonce=challenge["nonce"])))
-        self.status = "trusted"
-        self.revision = secrets.token_hex(16)
+        # 持久化成功就是生效点。发送回执可能让出执行权，旧审批版本必须已经失效。
+        await self.change("trusted")
+        if not self.allowed(ws):
+            raise pairing.AuthError("revoked")
+        await ws.send(json.dumps(dict(type="authenticated", nonce=challenge["nonce"], scopeId=self.scope)))
 
     async def release(self, ws):
         if self.socket is ws:
@@ -137,7 +145,7 @@ class Trust:
     async def authenticate(self, ws):
         try:
             await self.admit(ws)
-            return True
+            return self.allowed(ws)
         except (pairing.AuthError, TimeoutError, OSError) as exc:
             reason = str(exc) if isinstance(exc, pairing.AuthError) else "expired"
             try:

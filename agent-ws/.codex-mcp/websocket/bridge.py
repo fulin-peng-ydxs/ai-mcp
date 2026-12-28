@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
-from endpoint import config, handshake_headers, queue_file
+from endpoint import binding_id, config, handshake_headers, queue_file, route_id
 from inventory import EFFORTS, MODEL_ID, Inventory, installation_id, valid_path
 import takeover
 import pairing
@@ -85,7 +85,7 @@ class Bridge:
         folder.mkdir(mode=0o700, exist_ok=True)
         self.stop_file = folder / "STOP"
         self.c, self.s = self.load_config()
-        self.queue_name = queue_file(self.folder, self.c["url"]).name
+        self.queue_name = queue_file(self.folder, self.c["url"], self.c["headers"], pending=True).name
         self.lock = None
         self.net = None
         self.owner = None
@@ -118,17 +118,20 @@ class Bridge:
         self.db_path = None
         # 接管者在取得主锁前不访问队列。被暂停的旧进程可能正持有 SQLite 写锁。
         if not defer_queue:
-            self.select_queue(self.c["url"])
+            self.select_queue(self.folder / self.queue_name)
 
-    def select_queue(self, url):
-        path = queue_file(self.folder, url)
+    def select_queue(self, path):
         if self.db_path == path:
             return
         db = sqlite3.connect(path, isolation_level=None)
         db.row_factory = sqlite3.Row
-        db.execute("""CREATE TABLE IF NOT EXISTS jobs(
-            seq INTEGER PRIMARY KEY, id TEXT UNIQUE, body TEXT, status TEXT,
-            result TEXT, updated INTEGER, thread TEXT)""")
+        try:
+            db.execute("""CREATE TABLE IF NOT EXISTS jobs(
+                seq INTEGER PRIMARY KEY, id TEXT UNIQUE, body TEXT, status TEXT,
+                result TEXT, updated INTEGER, thread TEXT)""")
+        except sqlite3.Error:
+            db.close()
+            raise
         if self.db is not None:
             self.db.close()
         self.db = db
@@ -164,7 +167,7 @@ class Bridge:
                 state = "unknown"
         if not self.owner:
             current, _ = self.load_config()
-            self.select_queue(current["url"])
+            self.select_queue(queue_file(self.folder, current["url"], current["headers"]))
         held = 0
         if self.has_workspace():
             held = self.db.execute("SELECT count(*) FROM jobs WHERE workspace IS NOT NULL AND status IN ('outbox','acked','recovering')").fetchone()[0]
@@ -207,8 +210,10 @@ class Bridge:
             self.agent_id = installation_id(self.folder)
             self.record("connecting")
             self.headers = handshake_headers(self.c)
-            self.queue_name = queue_file(self.folder, self.c["url"]).name
-            self.select_queue(self.c["url"])
+            self.queue_name = queue_file(self.folder, self.c["url"], self.c["headers"], pending=True).name
+            self.select_queue(self.folder / self.queue_name)
+            self.route = route_id(self.c["url"], self.c["headers"])
+            self.scope = None
             self.active.clear()
             self.deferred.clear()
             self.restore_workspaces()
@@ -474,8 +479,28 @@ class Bridge:
         self.auth = state
         self.record("reconnecting")
 
+    def attach_queue(self, binding):
+        path = queue_file(self.folder, self.c["url"], self.c["headers"], binding=binding)
+        if self.scope:
+            if self.db_path != path:
+                raise pairing.AuthError("scope_changed")
+            return
+        self.select_queue(path)
+        pairing.write_json(self.folder / f"last-{self.route}.json", binding_id(binding))
+        self.restore_workspaces()
+        self.queue_name = path.name
+        self.scope = binding["scopeId"]
+
+    async def receive_messages(self, ws):
+        async for raw in ws:
+            response = self.receive(raw)
+            if response:
+                await ws.send(encode(response))
+
     async def session(self, ws):
-        await pairing.authenticate(ws, self.folder, self.c["url"], self.public_identity, self.auth_status)
+        binding = await pairing.authenticate(ws, self.folder, self.c["url"], self.public_identity,
+                                             self.auth_status, self.route, self.scope)
+        self.attach_queue(binding)
         if self.inventory and not self.inventory.ready.is_set():
             # 采集和鉴权并行，不能让尚未完成的采集阻塞断线重连。
             ready = asyncio.create_task(self.inventory.ready.wait())
@@ -498,17 +523,20 @@ class Bridge:
         self.auth = "authenticated"
         self.record("connected")
         self.wake.set()
-        sender = asyncio.create_task(self.send_results(ws, sent))
+        workers = (asyncio.create_task(self.send_results(ws, sent)),
+                   asyncio.create_task(self.receive_messages(ws)))
         try:
-            async for raw in ws:
-                response = self.receive(raw)
-                if response:
-                    await ws.send(encode(response))
+            # 任一方向结束都使整个连接失效，避免发送协程退出后仍显示在线并继续接单。
+            done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+            for worker in done:
+                worker.result()
         finally:
             self.online = False
             self.auth = "offline"
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            self.record("reconnecting")
 
     async def network(self):
         delay = 1
@@ -518,7 +546,8 @@ class Bridge:
             while True:
                 try:
                     if self.public_identity is None:
-                        self.public_identity = await asyncio.to_thread(pairing.ensure_identity, self.folder, self.agent_id)
+                        self.auth_status("initializing_key")
+                        self.public_identity = await pairing.run_worker(self.folder, dict(agentId=self.agent_id))
                     async with DirectConnection(c["url"], additional_headers=self.headers, proxy=None,
                                        open_timeout=c["open_seconds"], close_timeout=2,
                                        ping_interval=c["ping_seconds"], max_size=262144) as ws:
@@ -526,9 +555,14 @@ class Bridge:
                         delay = 1
                 except pairing.AuthError as exc:
                     self.auth = str(exc)
+                except sqlite3.Error:
+                    self.auth = "queue_error"
                 except (OSError, WebSocketException, TimeoutError):
                     if self.auth not in pairing.REFUSALS:
                         self.auth = "offline"
+                except Exception:
+                    # 网络循环是故障恢复边界。异常文本可能含任务或请求头，不进入状态文件。
+                    self.auth = "session_error"
                 finally:
                     self.online = False
                 self.record("reconnecting")

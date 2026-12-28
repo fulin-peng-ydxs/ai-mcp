@@ -119,7 +119,7 @@ a{color:var(--accent)}
   <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6"/><path stroke="#b8aeff" d="M12 18h7"/></svg></span><strong>Codex</strong><span class="divider"></span>消息模拟器</div>
   <div class="status"><code id="addr">ws://127.0.0.1:1897/ws</code><span id="state" role="status">正在连接</span></div>
 </div></header>
-<div id="offline" hidden>请先双击同目录的「start.command」，然后打开 <a href="http://127.0.0.1:1897/">本地模拟器</a>。</div>
+<div id="offline" hidden>请双击同目录的「start.command」，使用启动时打开的管理页。</div>
 <aside id="pairing" class="wrap" hidden aria-label="执行端信任">
   <div class="row">
     <div><span id="trustState" role="status"></span>　<code id="agent"></code></div>
@@ -352,7 +352,7 @@ function updateTrust(value) {
   $('fingerprint').textContent = value?.fingerprint || ''
   const labels = {pending:'待信任 · 请核对指纹', confirming:'已授权 · 等待客户端签名确认',
     authenticating:'重连验签中', trusted:'已信任', rejected:'已拒绝', revoked:'已撤销', cancelled:'已取消'}
-  $('trustState').textContent = labels[status] || ''
+  $('trustState').textContent = (labels[status] || '') + (value?.tenant ? ' · ' + value.tenant : '')
   $('checked').checked = false
   $('approve').disabled = true
   $('details').textContent = '查看指纹'
@@ -376,12 +376,20 @@ for (const action of ['approve','reject','cancel','revoke','review']) {
       socket.send(JSON.stringify({type:'trust',action,revision:selected.revision,fingerprint:selected.fingerprint}))
   }
 }
-function connect() {
+function locked() {
+  $('offline').hidden = false
+  $('offline').textContent = '管理入口缺失或已失效。请使用本次启动打开的页面，或打开终端提示的私有文件中的链接。'
+  jobs.clear()
+  logs.length = 0
+  setStatus(false, '管理页未授权')
+}
+function connect(token) {
   socket = new WebSocket('ws://'+location.host+'/panel')
   socket.onmessage = e => {
     const msg = JSON.parse(e.data)
     if (msg.type === 'snapshot' || msg.type === 'status') updateTrust(msg.trust)
     if (msg.type === 'snapshot') {
+      $('offline').hidden = true
       jobs.clear()
       logs.length = 0
       for (const event of msg.events.sort((a,b)=>a.time.localeCompare(b.time))) add(event)
@@ -404,15 +412,20 @@ function connect() {
     check()
     paint()
   }
-  socket.onclose = () => {
+  socket.onclose = event => {
     if (pending) note('连接中断，请先核对任务记录，避免重复发送。')
     pending = ''
     updateTrust(null)
+    if (event.code === 4401) {
+      sessionStorage.removeItem('panel')
+      locked()
+      return
+    }
     setStatus(false,'服务重连中')
     $('offline').hidden = false
-    setTimeout(connect,2000)
+    setTimeout(() => connect(token),2000)
   }
-  socket.onopen = () => $('offline').hidden = true
+  socket.onopen = () => socket.send(JSON.stringify({type:'login',token}))
 }
 form.oninput = check
 form.onsubmit = e => {
@@ -449,7 +462,13 @@ check()
 paint()
 if (location.protocol==='http:') {
   $('addr').textContent = 'ws://'+location.host+'/ws'
-  connect()
+  const fragment = location.hash.slice(1)
+  if (fragment) history.replaceState(null, '', location.pathname)
+  const token = fragment || sessionStorage.getItem('panel')
+  if (token) {
+    sessionStorage.setItem('panel',token)
+    connect(token)
+  } else locked()
 } else {
   $('offline').hidden = false
   setStatus(false,'请启动服务')

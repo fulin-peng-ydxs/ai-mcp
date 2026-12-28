@@ -153,7 +153,7 @@ class Server:
         try:
             if method == "initialize":
                 reply["result"] = dict(protocolVersion=p["protocolVersion"], capabilities={"tools": {}},
-                                       serverInfo=dict(name="agent-ws", version="2.0.0"))
+                                       serverInfo=dict(name="agent-ws", version="3.0.0"))
             elif method == "tools/list":
                 reply["result"] = dict(tools=TOOLS)
             elif method == "tools/call":

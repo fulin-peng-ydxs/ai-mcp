@@ -62,15 +62,16 @@ with (state/"listener.lock").open("a+") as f:
         else:
             print("starting")
 print("stop requested:",flag.exists())
-# 命令行管理进程不会继承 MCP 的专属环境。只查询 Codex 注册中的 URL 来定位对应队列。
+# 命令行管理进程不会继承 MCP 的专属环境。按注册的地址、租户及最后一次成功认证的范围定位队列。
 host = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex") / "config.toml"
 registry = tomllib.loads(host.read_text()) if host.is_file() else {}
 registered = registry.get("mcp_servers", {}).get("agent-ws", {}).get("env", {})
 url = registered.get("WS_URL", os.environ.get("WS_URL", DEFAULT_ENV["WS_URL"]))
-db = queue_file(state, url)
+headers = json.loads(registered.get("WS_HEADERS", os.environ.get("WS_HEADERS", "{}")))
+db = queue_file(state, url, headers)
 print("configured queue:",db.name)
 if active_queue and active_queue != db.name:
-    print("地址已变更，当前监听仍使用旧队列。重新启动监听后生效。")
+    print("当前监听尚未认证或范围不同，请核对地址、租户与认证状态。")
 if args.action == "resolve":
     with (state/"listener.lock").open("a+") as lock:
         try:
