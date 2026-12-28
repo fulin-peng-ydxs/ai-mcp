@@ -12,7 +12,9 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from endpoint import config, handshake_headers, queue_file
+from inventory import EFFORTS, MODEL_ID, Inventory, installation_id, valid_path
 import takeover
+import pairing
 from rollout import inspect_dispatch
 
 
@@ -58,20 +60,19 @@ def request(data):
     job = dict(id=data["id"], prompt=prompt)
     if "workspace" in data:
         path = data["workspace"]
-        if (not isinstance(path, str) or not path.startswith("/") or "\x00" in path
-                or len(path.encode()) > 4096 or ".." in Path(path).parts):
+        if not valid_path(path):
             raise ValueError("workspace")
         job["workspace"] = str(Path(path))
     tid = data.get("threadId") or data.get("sessionId")
     if tid:
         job["threadId"] = str(UUID(str(tid)))
     if "model" in data:
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", str(data["model"])) or not isinstance(data["model"], str):
+        if not isinstance(data["model"], str) or not MODEL_ID.fullmatch(data["model"]):
             raise ValueError("model")
         job["model"] = data["model"]
     effort = data.get("thinking", data.get("reasoningEffort"))
     if effort is not None:
-        if effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if effort not in EFFORTS:
             raise ValueError("thinking")
         job["thinking"] = effort
     return job
@@ -104,9 +105,12 @@ class Bridge:
         self.closing = False
         self.closed = asyncio.Event()
         self.online = False
+        self.auth = "offline"
         self.last_prune = 0
         self.wake = asyncio.Event()
         self.flush = asyncio.Event()
+        self.inventory = None
+        self.agent_id = None
         # 工作空间由桌面端解析。未获执行权的任务在 SQLite 中始终保持 queued。
         self.active = {}
         self.deferred = {}
@@ -135,6 +139,7 @@ class Bridge:
         # 不写入消息正文、密钥或完整 URL。
         temp = self.folder / "status.tmp"
         temp.write_text(encode(dict(pid=os.getpid(), state=state, at=int(time.time()), queue=self.queue_name,
+                                    agentId=self.agent_id, authentication=self.auth, reportEnabled=self.s["report_enabled"],
                                     startedAt=self.started_at, startedMono=self.started_mono,
                                     heartbeatAt=self.last_beat, heartbeatTimeout=self.s["heartbeat_timeout_seconds"],
                                     heartbeatMono=self.beat_mono, lease=self.lease,
@@ -164,6 +169,7 @@ class Bridge:
         if self.has_workspace():
             held = self.db.execute("SELECT count(*) FROM jobs WHERE workspace IS NOT NULL AND status IN ('outbox','acked','recovering')").fetchone()[0]
         return dict(queue=self.db_path.name, active_queue=info.get("queue"), workspaceHolds=held,
+                    agentId=info.get("agentId"), authentication=info.get("authentication"), reportEnabled=info.get("reportEnabled"),
                     recovery=info.get("recovery"), takeoverIdentityRecorded=bool(info.get("processStart") and info.get("lease")),
                     heartbeatAt=info.get("heartbeatAt"), heartbeatTimeout=info.get("heartbeatTimeout"),
                     maxConcurrency=self.s["max_concurrency"],
@@ -191,16 +197,23 @@ class Bridge:
         self.beat_mono = self.recovery = None
         self.idle_until = None
         try:
+            # 在持久化 ID、初始化队列之前发布本代进程租约，启动卡住时仍能核验并接管。
+            self.agent_id = None
+            self.online = False
+            self.auth = "offline"
             self.identity_lock, self.lease = takeover.register(self.folder)
-            # 数据库初始化和遗留任务恢复可能阻塞，先发布这一代监听身份。
             self.record("connecting")
             self.c, self.s = self.load_config()
+            self.agent_id = installation_id(self.folder)
+            self.record("connecting")
             self.headers = handshake_headers(self.c)
             self.queue_name = queue_file(self.folder, self.c["url"]).name
             self.select_queue(self.c["url"])
             self.active.clear()
             self.deferred.clear()
             self.restore_workspaces()
+            if self.s["report_enabled"]:
+                self.inventory = Inventory(dict(self.s, agent_id=self.agent_id), self.flush)
             self.net = asyncio.create_task(self.network())
         except BaseException:
             if self.identity_lock:
@@ -251,6 +264,12 @@ class Bridge:
         plan = json.loads(row["dispatch"])
         if plan["phase"] != "prepared" or (previous and not thread):
             raise ValueError("already dispatched")
+        if not self.online:
+            # 领取后到桌面派发前失联，尚无外部副作用，允许原任务安全重排。
+            self.db.execute("UPDATE jobs SET status='queued',workspace=NULL,dispatch=NULL WHERE id=?", (key,))
+            self.active.pop(key, None)
+            self.wake.set()
+            return dict(state="deferred")
         plan.update(phase="sending", resume=bool(thread), previous=previous, source=source, started=int(time.time()))
         if not self.db.execute("""UPDATE jobs SET dispatch=?,thread=? WHERE id=? AND status='running'
                                 AND dispatch=?""", (encode(plan), thread, key, row["dispatch"])).rowcount:
@@ -386,6 +405,10 @@ class Bridge:
             if self.net:
                 self.net.cancel()
                 await asyncio.gather(self.net, return_exceptions=True)
+            if self.inventory:
+                await self.inventory.close()
+                self.inventory = None
+            self.auth = "offline"
             self.record(reason)
         finally:
             if self.identity_lock:
@@ -423,11 +446,14 @@ class Bridge:
             self.wake.set()
         return dict(type="accepted", id=key)
 
-    async def send_results(self, ws):
+    async def send_results(self, ws, sent=None):
         retry = self.c["result_retry_seconds"]
         due = {}
         while True:
             self.flush.clear()
+            if self.inventory and sent != self.inventory.packet:
+                sent = self.inventory.packet
+                await ws.send(encode(sent))
             rows = self.db.execute("SELECT id,result FROM jobs WHERE status='outbox' ORDER BY seq").fetchall()
             now = time.monotonic()
             due = {row["id"]: due.get(row["id"], now) for row in rows}
@@ -444,33 +470,72 @@ class Bridge:
             except TimeoutError:
                 pass
 
+    def auth_status(self, state):
+        self.auth = state
+        self.record("reconnecting")
+
+    async def session(self, ws):
+        await pairing.authenticate(ws, self.folder, self.c["url"], self.public_identity, self.auth_status)
+        if self.inventory and not self.inventory.ready.is_set():
+            # 采集和鉴权并行，不能让尚未完成的采集阻塞断线重连。
+            ready = asyncio.create_task(self.inventory.ready.wait())
+            closed = asyncio.create_task(ws.wait_closed())
+            try:
+                done, _ = await asyncio.wait([ready, closed],timeout=60,return_when=asyncio.FIRST_COMPLETED)
+                if closed in done:
+                    self.auth = "offline"
+                    return
+                if ready not in done:
+                    self.inventory.expire()
+            finally:
+                ready.cancel()
+                closed.cancel()
+                await asyncio.gather(ready, closed, return_exceptions=True)
+        sent = self.inventory.packet if self.inventory else None
+        if sent:
+            await ws.send(encode(sent))
+        self.online = True
+        self.auth = "authenticated"
+        self.record("connected")
+        self.wake.set()
+        sender = asyncio.create_task(self.send_results(ws, sent))
+        try:
+            async for raw in ws:
+                response = self.receive(raw)
+                if response:
+                    await ws.send(encode(response))
+        finally:
+            self.online = False
+            self.auth = "offline"
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
     async def network(self):
         delay = 1
         c = self.c
-        while True:
-            try:
-                async with DirectConnection(c["url"], additional_headers=self.headers, proxy=None,
-                                   open_timeout=c["open_seconds"], close_timeout=2,
-                                   ping_interval=c["ping_seconds"], max_size=262144) as ws:
-                    self.online = True
-                    self.record("connected")
-                    delay = 1
-                    sender = asyncio.create_task(self.send_results(ws))
-                    try:
-                        async for raw in ws:
-                            response = self.receive(raw)
-                            if response:
-                                await ws.send(encode(response))
-                    finally:
-                        sender.cancel()
-                        await asyncio.gather(sender, return_exceptions=True)
-            except (OSError, WebSocketException, TimeoutError):
-                pass
-            finally:
-                self.online = False
-            self.record("reconnecting")
-            await asyncio.sleep(delay)
-            delay = min(2 * delay, c["retry_max_seconds"])
+        self.public_identity = None
+        try:
+            while True:
+                try:
+                    if self.public_identity is None:
+                        self.public_identity = await asyncio.to_thread(pairing.ensure_identity, self.folder, self.agent_id)
+                    async with DirectConnection(c["url"], additional_headers=self.headers, proxy=None,
+                                       open_timeout=c["open_seconds"], close_timeout=2,
+                                       ping_interval=c["ping_seconds"], max_size=262144) as ws:
+                        await self.session(ws)
+                        delay = 1
+                except pairing.AuthError as exc:
+                    self.auth = str(exc)
+                except (OSError, WebSocketException, TimeoutError):
+                    if self.auth not in pairing.REFUSALS:
+                        self.auth = "offline"
+                finally:
+                    self.online = False
+                self.record("reconnecting")
+                await asyncio.sleep(delay)
+                delay = min(2 * delay, c["retry_max_seconds"])
+        finally:
+            self.public_identity = None
 
     def occupied(self):
         return set(self.active.values()) | {group for group, _ in self.holds.values()}
@@ -479,6 +544,8 @@ class Bridge:
         return len(self.active) + len(self.holds) >= self.s["max_concurrency"]
 
     def candidate(self):
+        if not self.online:
+            return None
         occupied = self.occupied()
         if self.full() or "*" in occupied:
             # 仅剩遗留会话时没有本地 Promise 可等，留在 MCP 阻塞，避免空转。
@@ -491,6 +558,8 @@ class Bridge:
     def claim(self, key, workspace, recoverable=False):
         if self.stop_file.exists():
             return dict(state="stopping")
+        if not self.online:
+            return dict(state="deferred")
         if not isinstance(workspace, str) or (workspace and not os.path.isabs(workspace)):
             raise ValueError("workspace")
         # 同一目录的软链接、大小写别名共享执行权。无项目新聊天沿用串行行为。
@@ -567,7 +636,7 @@ class Bridge:
                 if candidate:
                     self.idle_until = None
                     return candidate
-            elif not self.holds:
+            elif self.online and not self.holds:
                 row = self.db.execute("SELECT * FROM jobs WHERE status IN ('running','queued') ORDER BY seq LIMIT 1").fetchone()
                 if row:
                     if row["status"] == "running":

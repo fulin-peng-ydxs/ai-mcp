@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from test_peer import accept_agent, isolated_store
 from websockets.asyncio.server import serve
 
 sys.path.insert(0, ".codex-mcp/websocket")
@@ -20,8 +21,8 @@ from endpoint import handshake_headers, validate_connection
 
 class EndpointTest(unittest.TestCase):
     def test_urls(self):
-        for url in ("ws://localhost/ws", "ws://10.1.2.3:1897/ws", "wss://example.com/ws?q=1",
-                    "ws://[2001:db8::1]/", "wss://192.168.1.3:8443", "ws://127.0.0.1"):
+        for url in ("wss://localhost/ws", "wss://10.1.2.3:1897/ws", "wss://example.com/ws?q=1",
+                    "wss://[2001:db8::1]/", "wss://192.168.1.3:8443", "ws://127.0.0.1"):
             with self.subTest(url=url):
                 c = dict(url=url)
                 validate_connection(c)
@@ -31,7 +32,7 @@ class EndpointTest(unittest.TestCase):
         for url in ("ws://localhost/ws", "ws://10.1.2.3/ws", "wss://example.com/ws", "ws://[::2]/"):
             with self.assertRaises(ValueError):
                 validate_connection(dict(url=url, loopback_only=True))
-        for url in ("https://example.com", "ws:///ws", "ws://hi:123456", "ws://host:0/ws",
+        for url in ("ws://10.1.2.3/ws", "ws://localhost/ws", "https://example.com", "ws:///ws", "ws://hi:123456", "ws://host:0/ws",
                     "ws://u:p@host/", "ws://host/#x", "ws://host\r\n", "ws://bad host/"):
             with self.assertRaises(ValueError):
                 validate_connection(dict(url=url))
@@ -51,6 +52,7 @@ class EndpointTest(unittest.TestCase):
 
 class ConnectionTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        isolated_store(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -60,6 +62,7 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.env.stop)
 
     def write_config(self,url):
+        os.environ["WS_REPORT_ENABLED"] = "false"
         os.environ["WS_URL"] = url
         os.environ["WS_HEADERS"] = encode({"Tenant-Id":"unit","Authorization":"Bearer test"})
 
@@ -72,6 +75,7 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(b.close)
         with patch.object(b, "network", asyncio.Event().wait):
             b.acquire("a")
+            b.online = True
             self.assertEqual(b.db_path.name,"queue.sqlite")
             for i in ("1","2"):
                 b.receive(encode(dict(type="task", id=i, prompt="test")))
@@ -85,6 +89,7 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
             await b.close()
             self.write_config(original)
             b.acquire("c")
+            b.online = True
             self.assertEqual(b.status()["counts"],{"outbox":1,"queued":1})
             self.assertEqual((await b.next("c"))["job"]["id"],"2")
 
@@ -100,6 +105,7 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
         opened = asyncio.Queue()
 
         async def handle(ws):
+            await accept_agent(ws, self.root, b.c["url"])
             await opened.put(ws)
             await ws.wait_closed()
 
@@ -125,6 +131,15 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("accepted",await asyncio.wait_for(ws.recv(),3))
                     b.finish("1","test","pong")
                     self.assertIn("pong",await asyncio.wait_for(ws.recv(),3))
+                    await ws.close()
+                    retry = await asyncio.wait_for(opened.get(),5)
+                    self.assertIn("pong",await asyncio.wait_for(retry.recv(),3))
+                    await retry.send(encode(dict(type="ack",id="1")))
+                    for _ in range(40):
+                        if b.status()["counts"] == {"acked":1}:
+                            break
+                        await asyncio.sleep(.02)
+                    self.assertEqual(b.status()["counts"], {"acked":1})
             finally:
                 await b.close()
                 b.db.close()

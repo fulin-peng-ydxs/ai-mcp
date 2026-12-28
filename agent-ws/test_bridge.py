@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from test_peer import accept_agent, isolated_store
 from websockets.asyncio.server import serve
 
 sys.path.insert(0, ".codex-mcp/websocket")
@@ -14,12 +15,13 @@ from bridge import Bridge, encode, config
 
 class Tests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        isolated_store(self)
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name)
         self.instances = []
 
     def new(self):
-        c, settings = config({"WS_URL":"ws://127.0.0.1:1/ws","WS_HEADERS":'{"X-Client-Id":"test-01"}'})
+        c, settings = config({"WS_REPORT_ENABLED":"false","WS_URL":"ws://127.0.0.1:1/ws","WS_HEADERS":'{"X-Client-Id":"test-01"}'})
         b = Bridge(self.folder, load_config=lambda: (c, settings))
         self.instances.append(b)
         return b
@@ -36,6 +38,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(a.acquire("first"))
         self.assertEqual((await b.next("second"))["state"], "duplicate")
         self.assertEqual((await a.next("first",1))["state"], "renew")
+        a.online = True  # 下文直接注入已认证的队列消息。
         self.assertEqual(a.receive("null")["type"],"error")
         self.assertEqual(a.receive('{"type":"task","id":"a","prompt":"x"}')["type"],"accepted")
         self.assertEqual(a.receive('{"type":"task","id":"a","prompt":"y"}')["error"],"id_conflict")
@@ -61,6 +64,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         b = self.new()
         with patch.object(b, "network", asyncio.Event().wait):
             self.assertTrue(b.acquire("owner"))
+            b.online = True
             b.s["max_concurrency"] = 2
             alias = self.folder/"alias"
             alias.symlink_to(self.folder, target_is_directory=True)
@@ -83,6 +87,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await b.close()
             b.stop_file.unlink()
             self.assertTrue(b.acquire("restart"))
+            b.online = True
             self.assertEqual(b.status()["counts"],{"outbox":2,"queued":2})
             self.assertIsNone(b.candidate())
             self.assertEqual(b.status()["workspaceHolds"],2)
@@ -107,6 +112,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         b.db.execute("UPDATE jobs SET status='running',thread='linked' WHERE id='old'")
         with patch.object(b,"network",asyncio.Event().wait):
             b.acquire("upgrade")
+            b.online = True
             self.assertTrue(b.has_workspace())
             b.receive(encode(dict(type="task",id="later",prompt="later")))
             self.assertIsNone(b.candidate())
@@ -122,6 +128,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         b = self.new()
         conn = asyncio.Queue()
         async def on_connect(ws):
+            await accept_agent(ws, self.folder)
             await conn.put(ws)
             await ws.wait_closed()
         async with serve(on_connect, "127.0.0.1", 0) as server:

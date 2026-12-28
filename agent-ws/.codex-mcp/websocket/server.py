@@ -4,6 +4,7 @@ import signal
 import time
 import sys
 import takeover
+from pairing import public_info
 from bridge import Bridge, encode
 from rollout import final_answer
 
@@ -12,13 +13,16 @@ TOOLS = []
 
 def tool(name, description, required=(), **types):
     schema = dict(type="object", required=list(required), additionalProperties=False,
-                  properties={k: {"type": v} for k, v in types.items()})
+                  properties={k: v if isinstance(v, dict) else {"type": v} for k, v in types.items()})
     TOOLS.append(dict(name=name, description=description, inputSchema=schema))
 
 
+tool("public_fingerprint", "只读查询本机 Agent ID 和 Ed25519 公钥的 SHA-256 指纹，不启动监听。")
 tool("health_check", "全局监听状态和队列统计，不启动监听。")
 tool("heartbeat", "首次传 start=true 申请监听，核验超时持锁者后可终止旧 MCP 并接管。后续只允许当前 owner 续期。", ["owner"],
      owner="string", start="boolean")
+tool("refresh_inventory", "仅当前调度器同步 Codex 本机项目路径。省略 paths 表示读取失败，空数组表示无项目。", ["owner"],
+     owner="string", paths={"type":"array", "items":{"type":"string"}})
 tool("wait_for_message", "调度器先调用 heartbeat 启动。返回 heartbeat 或 renew 时继续阻塞，候选任务需 claim_task。", ["owner"],
      owner="string", seconds="integer", parallel="boolean")
 tool("claim_task", "按桌面端确认的工作目录申请执行权。无项目传空串。仅 claimed 可派发。", ["owner","id","workspace"],
@@ -46,6 +50,8 @@ class Server:
 
     async def call(self, name, args):
         b = self.bridge
+        if name == "public_fingerprint":
+            return public_info(b.folder)
         if name == "health_check":
             return b.status()
         owner = args.get("owner")
@@ -77,7 +83,10 @@ class Server:
                         b.recovery = dict(signal=outcome, at=int(time.time()))
             if not b.heartbeat(owner):
                 return dict(state="expired")
-            return dict(state="ready", seconds=b.s["heartbeat_seconds"], recovery=b.recovery, recoverable=True)
+            reply = dict(state="ready", seconds=b.s["heartbeat_seconds"], recovery=b.recovery, recoverable=True)
+            if b.inventory:
+                reply["reportSeconds"] = b.s["report_seconds"]
+            return reply
         if name == "wait_for_message":
             if self.starting or self.waiting or (b.owner and b.owner != owner):
                 return dict(state="duplicate")
@@ -98,6 +107,8 @@ class Server:
                 self.waiting = False
         if not b.live(owner):
             raise ValueError()
+        if name == "refresh_inventory" and b.inventory:
+            return await b.inventory.refresh(args.get("paths"))
         if name == "release":
             if self.waiting:
                 raise ValueError()
@@ -142,7 +153,7 @@ class Server:
         try:
             if method == "initialize":
                 reply["result"] = dict(protocolVersion=p["protocolVersion"], capabilities={"tools": {}},
-                                       serverInfo=dict(name="agent-ws", version="1.4.0"))
+                                       serverInfo=dict(name="agent-ws", version="2.0.0"))
             elif method == "tools/list":
                 reply["result"] = dict(tools=TOOLS)
             elif method == "tools/call":

@@ -30,6 +30,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.b.db.close)
         self.addAsyncCleanup(self.b.close)
         self.assertTrue(self.b.acquire("a"))
+        self.b.online = True
         self.b.receive(encode(dict(type="task",id="k",prompt="original")))
         self.assertEqual(self.b.claim("k","",True)["state"],"claimed")
 
@@ -49,6 +50,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def restart(self):
         await self.b.close()
         self.assertTrue(self.b.acquire("b"))
+        self.b.online = True
         self.b.heartbeat("b")
 
     def result(self):

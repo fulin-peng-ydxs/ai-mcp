@@ -14,12 +14,23 @@ sys.path.insert(0, str(root / ".codex-mcp/websocket"))
 from endpoint import DEFAULT_ENV, queue_file
 
 p = argparse.ArgumentParser()
-p.add_argument("action", choices=["status","stop","enable","resolve"], default="status", nargs="?")
+p.add_argument("action", choices=["status","stop","enable","resolve","fingerprint"], default="status", nargs="?")
 p.add_argument("--confirmed-idle", metavar="TASK_ID", help="仅限已人工确认原会话结束的任务")
 args = p.parse_args()
 if (args.action == "resolve") != bool(args.confirmed_idle):
     p.error("解除遗留占用请使用 resolve --confirmed-idle TASK_ID")
 state = root / "state"
+if args.action == "fingerprint":
+    from pairing import public_info, AuthError
+    try:
+        info = public_info(state)
+    except (AuthError, OSError):
+        raise SystemExit("本机公钥记录异常，请检查身份文件。") from None
+    if "fingerprint" not in info:
+        raise SystemExit("尚未初始化公钥，请先启动新版监听，再检查 health_check 的 authentication。")
+    print("Agent ID", info["agentId"])
+    print("Ed25519 · SHA-256", info["fingerprint"])
+    raise SystemExit(0)
 active_queue = None
 state.mkdir(mode=0o700, exist_ok=True)
 flag = state/"STOP"

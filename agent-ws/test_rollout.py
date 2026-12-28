@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from test_peer import accept_agent, isolated_store
 from websockets.asyncio.server import serve
 
 sys.path.insert(0, ".codex-mcp/websocket")
@@ -19,6 +20,7 @@ from server import Server
 
 class RolloutTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        isolated_store(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -78,11 +80,12 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.complete(text)
         connections = asyncio.Queue()
         async def accept(ws):
+            await accept_agent(ws, self.root/"state")
             await connections.put(ws)
             await ws.wait_closed()
         async with serve(accept, "127.0.0.1", 0) as peer:
             url = f"ws://127.0.0.1:{peer.sockets[0].getsockname()[1]}/ws"
-            b = Bridge(self.root / "state", lambda: config({"WS_URL": url}))
+            b = Bridge(self.root / "state", lambda: config({"WS_URL": url, "WS_REPORT_ENABLED":"false"}))
             with patch("server.Bridge", return_value=b):
                 server = Server()
             args = dict(owner="test", id="long", threadId=self.thread)

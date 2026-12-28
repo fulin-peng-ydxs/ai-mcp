@@ -16,7 +16,7 @@ class ProtocolTest(unittest.TestCase):
             root = Path(d)
             service = root/".codex-mcp/websocket"
             service.mkdir(parents=True)
-            for name in ("bridge.py", "endpoint.py", "rollout.py", "takeover.py", "server.py", "run.sh"):
+            for name in ("bridge.py", "endpoint.py", "inventory.py", "pairing.py", "rollout.py", "takeover.py", "server.py", "run.sh"):
                 shutil.copy2(Path(".codex-mcp/websocket")/name,service/name)
             (root/".venv").symlink_to(sys.prefix, target_is_directory=True)
             env = {key:value for key,value in os.environ.items() if not key.startswith("WS_")}
@@ -39,11 +39,16 @@ class ProtocolTest(unittest.TestCase):
                 self.assertEqual(rpc(1,"initialize",protocolVersion="2024-11-05")["serverInfo"]["name"],"agent-ws")
                 rpc(None,"notifications/initialized")
                 names = [t["name"] for t in rpc(2,"tools/list")["tools"]]
+                self.assertIn("public_fingerprint", names)
+                info = rpc(7,"tools/call",name="public_fingerprint")
+                self.assertEqual(json.loads(info["content"][0]["text"]), {"state":"not_initialized"})
+                self.assertFalse((root/"state/agent-id").exists())
                 self.assertIn("claim_task", names)
                 self.assertIn("confirm_idle", names)
                 self.assertIn("begin_dispatch", names)
                 self.assertIn("recover_task", names)
                 self.assertIn("heartbeat", names)
+                self.assertIn("refresh_inventory", names)
                 health = json.loads(rpc(3,"tools/call",name="health_check")["content"][0]["text"])
                 self.assertFalse(health["online"])
                 self.assertEqual(health["maxConcurrency"], 3)

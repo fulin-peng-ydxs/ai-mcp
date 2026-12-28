@@ -84,12 +84,15 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.a.bridge.lock)
 
     async def test_active_loss_preserves_queued_work(self):
+        self.a.bridge.online = True
         for key in ["running", "pending"]:
             self.a.bridge.receive(encode(dict(type="task",id=key,prompt=key)))
         await self.a.call("claim_task", dict(owner="first",id="running",workspace=""))
         await asyncio.sleep(.27)
         self.assertEqual((await self.b.call("heartbeat",self.other))["state"], "ready")
         self.assertEqual(self.b.bridge.status()["counts"], {"outbox":1,"queued":1})
+        self.assertIsNone(self.b.bridge.candidate())
+        self.b.bridge.online = True
         self.assertEqual(self.b.bridge.candidate()["job"]["id"], "pending")
         with self.assertRaises(ValueError):
             await self.a.call("finish",dict(id="running",owner="first",output="stale"))

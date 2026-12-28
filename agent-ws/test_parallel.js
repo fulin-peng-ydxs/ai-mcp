@@ -103,7 +103,7 @@ const tools = {
       latestAssistantMessage:{id:message,turnId,phase:'final_answer',text}}]})
   }
 }
-for (const name of ['heartbeat','wait_for_message','claim_task','begin_dispatch','recover_task','mark_thread','confirm_idle','finish','release']) {
+for (const name of ['heartbeat','refresh_inventory','wait_for_message','claim_task','begin_dispatch','recover_task','mark_thread','confirm_idle','finish','release']) {
   tools['mcp__agent_ws__'+name] = args => call(name,args)
 }
 run(tools).then(result => console.log(JSON.stringify({result,events}))).finally(()=>mcp.stdin.end())

@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 
+from test_peer import accept_agent, cleanup_test_key
 from websockets.asyncio.server import serve
 
 
@@ -19,6 +20,7 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.addCleanup(cleanup_test_key, self.root/"state")
         self.service = self.root / ".codex-mcp/websocket"
         self.service.mkdir(parents=True)
         for source in Path(".codex-mcp/websocket").iterdir():
@@ -27,6 +29,7 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
         (self.root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
         self.connections = asyncio.Queue()
         async def accept(ws):
+            await accept_agent(ws, self.root/"state")
             await self.connections.put(ws)
             await ws.wait_closed()
         peer = await serve(accept, "127.0.0.1", 0, ping_interval=None)
@@ -34,6 +37,10 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(peer.close)
         env = {key:value for key,value in os.environ.items() if not key.startswith("WS_")}
         env["CODEX_HOME"] = str(self.root)
+        if self._testMethodName == "test_frozen_process":
+            env["WS_CODEX_BIN"] = str(self.root / "missing-cli")
+        else:
+            env["WS_REPORT_ENABLED"] = "false"
         env["WS_URL"] = f"ws://127.0.0.1:{peer.sockets[0].getsockname()[1]}/ws"
         if not os.getenv("TEST_DEFAULT_TIMEOUT") or self._testMethodName != "test_frozen_process":
             env.update(WS_HEARTBEAT_SECONDS="1", WS_HEARTBEAT_TIMEOUT_SECONDS="3")
@@ -361,7 +368,11 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_frozen_process(self):
         self.assertEqual((await self.rpc(self.old, start=True))["state"], "ready")
+        await self.rpc(self.old,"refresh_inventory",paths=[str(self.root)])
         ws = await asyncio.wait_for(self.connections.get(), 4)
+        registration = json.loads(await asyncio.wait_for(ws.recv(),3))
+        self.assertEqual(registration["type"], "register")
+        self.assertEqual(registration["agentId"], (self.root/"state/agent-id").read_text().strip())
         for key in ("inflight", "pending"):
             await ws.send(json.dumps(dict(type="task",id=key,prompt="isolated")))
             self.assertEqual(json.loads(await ws.recv())["type"],"accepted")
@@ -398,7 +409,9 @@ class TakeoverTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["recovery"]["signal"],"SIGKILL")
         self.assertEqual(await asyncio.wait_for(self.old.wait(),3),-signal.SIGKILL)
         self.assertEqual(json.loads(self.status.read_text())["pid"],self.new.pid)
+        await self.rpc(self.new,"refresh_inventory",paths=[str(self.root)])
         replacement = await asyncio.wait_for(self.connections.get(),3)
+        self.assertEqual(json.loads(await asyncio.wait_for(replacement.recv(),3)), registration)
         self.assertEqual((await self.rpc(self.other,start=True))["state"],"duplicate")
         interrupted = json.loads(await asyncio.wait_for(replacement.recv(),3))
         self.assertEqual(interrupted["id"],"inflight")

@@ -6,6 +6,8 @@ import re
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
+from inventory import valid_path
+
 
 # Codex MCP 启动时注入字符串；缺少任一项时使用下列默认值。
 DEFAULT_ENV = {
@@ -26,6 +28,10 @@ DEFAULT_ENV = {
     "WS_MAX_CONCURRENCY": "3",
     "WS_RETENTION_DAYS": "7",
     "WS_TOKEN_ENV": "",
+    "WS_REPORT_ENABLED": "true",
+    "WS_REPORT_SECONDS": "300",
+    "WS_CODEX_BIN": "",
+    "WS_REPORT_PROJECTS": "null",
 }
 
 
@@ -84,6 +90,33 @@ def config(env=None):
     )
     if listener["heartbeat_timeout_seconds"] < 3 * listener["heartbeat_seconds"]:
         raise ValueError("WS_HEARTBEAT_TIMEOUT_SECONDS must be at least 3 * WS_HEARTBEAT_SECONDS")
+    report_enabled = values["WS_REPORT_ENABLED"].strip().lower()
+    if report_enabled not in ("true", "false", "1", "0"):
+        raise ValueError("WS_REPORT_ENABLED must be true or false")
+    # 拒绝旧配置，避免已有安装无提示地换成另一身份并回传旧队列。
+    if source.get("WS_AGENT_ID"):
+        raise ValueError("WS_AGENT_ID is no longer supported; remove it to use the installation UUID")
+    binary = values["WS_CODEX_BIN"]
+    if binary and not valid_path(binary):
+        raise ValueError("invalid WS_CODEX_BIN")
+    try:
+        mapping = json.loads(values["WS_REPORT_PROJECTS"], object_pairs_hook=_unique_headers)
+        if mapping is not None:
+            if not isinstance(mapping, dict):
+                raise ValueError()
+            for path, key in mapping.items():
+                if (not valid_path(path) or os.path.normpath(path) != path or not isinstance(key, str)
+                        or len(key) > 240 or (key and not re.fullmatch(
+                            r"[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*", key))
+                        or any(part in (".", "..") for part in key.split("/"))):
+                    raise ValueError()
+    except (ValueError, RecursionError):
+        raise ValueError("invalid WS_REPORT_PROJECTS") from None
+    interval = number("WS_REPORT_SECONDS", 86400)
+    if interval < 30:
+        raise ValueError("WS_REPORT_SECONDS must be at least 30")
+    listener.update(report_enabled=report_enabled in ("true", "1"),
+                    report_projects=mapping, report_seconds=interval, codex_bin=binary)
     return connection, listener
 
 
@@ -103,12 +136,14 @@ def validate_connection(settings):
     restricted = settings.setdefault("loopback_only", False)
     if type(restricted) is not bool:
         raise ValueError("WS_LOOPBACK_ONLY must be boolean")
-    if restricted:
+    if restricted or uri.scheme == "ws":
         # 只信任回环 IP 字面量，防止域名在校验后解析到其他地址。
         try:
             local = ip_address(uri.hostname).is_loopback
         except ValueError:
             local = False
+        if not local and not restricted:
+            raise ValueError("WS_URL must use wss:// outside loopback")
         if not local:
             raise ValueError("WS_LOOPBACK_ONLY requires a loopback IP")
 

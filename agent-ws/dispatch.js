@@ -40,6 +40,36 @@
     return bridge('finish', {id, threadId, ...fallback})
   }
 
+  async function localProjects() {
+    const {projects} = await app('list_projects', {})
+    return projects.filter(p => p?.hostId === 'local' && p.projectKind === 'local'
+      && typeof p.path === 'string' && p.path.startsWith('/') && p.projectId)
+  }
+
+  // 清单与执行共用本机项目判断。仅传主路径，保留重复项由 MCP 排除歧义。
+  let reportTimer
+  async function refreshInventory(seconds) {
+    let timeout
+    let paths
+    try {
+      const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('project timeout')), 15000)
+      })
+      paths = (await Promise.race([localProjects(), deadline])).map(p => p.path)
+    } catch {
+      // 省略 paths 代表读取失败，区别于成功读取到空清单。
+    } finally {
+      clearTimeout(timeout)
+    }
+    if (ending) return
+    try {
+      await bridge('refresh_inventory', paths ? {paths} : {})
+    } catch {
+      // MCP 会在过期后撤下旧能力。同步失败不终止聊天监听和结果回传。
+    }
+    if (!ending) reportTimer = setTimeout(() => refreshInventory(seconds), seconds * 1000)
+  }
+
   async function resolve(job) {
     let threadId = job.threadId
     try {
@@ -62,9 +92,7 @@
         }
       }
       if (!job.workspace) return {workspace:'', target:{type:'projectless'}}
-      const {projects} = await app('list_projects', {})
-      const matches = projects.filter(p => p.hostId === 'local' && p.projectKind === 'local'
-        && p.path === job.workspace)
+      const matches = (await localProjects()).filter(p => p.path === job.workspace)
       if (matches.length !== 1) return {error:'workspace_unavailable'}
       return {workspace:matches[0].path,
         target:{type:'project',projectId:matches[0].projectId,environment:{type:'local'}}}
@@ -181,6 +209,7 @@
     if (recoverable) {
       const intent = await bridge('begin_dispatch',{id,...(threadId ? {threadId} : {}),
         ...(previous ? {previous} : {}),...(source ? {source} : {})})
+      if (intent.state === 'deferred') return {requeued:true}
       if (intent.state !== 'sending' || !intent.title) throw new Error('dispatch not prepared')
       if (!threadId) params.title = intent.title
     }
@@ -253,6 +282,7 @@
   function launch(job, route) {
     const work = dispatch(job, route)
       .then(async reply => {
+        if (reply.requeued) return
         if (reply.defer) {
           await bridge('recover_task',{id:job.id,defer:true})
           return
@@ -278,6 +308,7 @@
     if (start.state !== 'ready' || !(start.seconds > 0)) throw new Error('heartbeat unavailable')
     owns = true
     scheduleHeartbeat(start.seconds * 1000)
+    if (start.reportSeconds) await refreshInventory(start.reportSeconds)
     recoverable = start.recoverable === true
     if (recoverable && typeof tools.exec_command === 'function') {
       try {
@@ -340,6 +371,7 @@
     await Promise.all(running)
     ending = true
     clearTimeout(timer)
+    clearTimeout(reportTimer)
     if (owns) await bridge('release').catch(()=>{})
   }
 })

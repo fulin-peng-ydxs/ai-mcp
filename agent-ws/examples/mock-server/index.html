@@ -100,6 +100,18 @@ a{color:var(--accent)}
 @media(max-height:775px){main{padding:14px 0;min-height:640px}form{gap:11px;padding:15px 18px}.head,.tabs{min-height:50px;height:50px}}
 @media(max-width:830px){main{grid-template-columns:1fr;height:auto;min-height:0;padding:14px 0;gap:14px}.wrap{width:94%}.head{padding:0 16px}form{padding:18px 16px}header .wrap{flex-wrap:wrap;gap:6px;padding:13px 0}.status code,kbd{display:none}.brand,.brand strong{font-size:16px}.brand{gap:7px}.tabs{gap:14px}#feed{max-height:70vh;min-height:315px;padding:0 16px}footer{padding:10px 16px}.tip{font-size:11px}.art{width:210px}}
 @media(max-width:420px){.logo{width:29px;height:29px}.divider{display:none}.brand,.brand strong{font-size:15px}.tab{font-size:13px}.tip svg{display:none}#state{font-size:12px}.actions button{padding-inline:9px}.tabs{gap:10px}.pair{gap:10px}}
+#pairing{margin-top:16px;padding:14px 18px;border:1px solid #dcdaf9;border-radius:12px;background:#fff}
+#pairing .row{flex-wrap:wrap}
+#pairing code,#fingerprint{overflow-wrap:anywhere;white-space:normal}
+#trustState{color:var(--accent);font-weight:650}
+#proof{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#proof label{display:flex;align-items:center;gap:8px;margin:12px 0 0}
+#checked{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+#trustActions{display:flex;gap:6px;flex-wrap:wrap}
+#reject,#revoke{color:#a02335}
+#fingerprint{display:block;background:#f5f6fa;padding:9px 12px;margin:6px 0;border-radius:8px;user-select:all}
+#pairing:not([hidden])~main{height:calc(100dvh - 155px)}
+@media(max-width:830px){#pairing:not([hidden])~main{height:auto}#agent{display:block}}
 </style>
 </head>
 <body>
@@ -107,16 +119,33 @@ a{color:var(--accent)}
   <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6"/><path stroke="#b8aeff" d="M12 18h7"/></svg></span><strong>Codex</strong><span class="divider"></span>消息模拟器</div>
   <div class="status"><code id="addr">ws://127.0.0.1:1897/ws</code><span id="state" role="status">正在连接</span></div>
 </div></header>
-<div id="offline" hidden>请先双击同目录的「启动模拟服务.command」，然后打开 <a href="http://127.0.0.1:1897/">本地模拟器</a>。</div>
+<div id="offline" hidden>请先双击同目录的「start.command」，然后打开 <a href="http://127.0.0.1:1897/">本地模拟器</a>。</div>
+<aside id="pairing" class="wrap" hidden aria-label="执行端信任">
+  <div class="row">
+    <div><span id="trustState" role="status"></span>　<code id="agent"></code></div>
+    <div id="trustActions">
+      <button id="details" class="textBtn">查看指纹</button>
+      <button id="revoke">撤销信任</button><button id="review" class="bordered">允许重新申请</button>
+      <button id="cancel">取消授权</button><button id="reject">拒绝</button>
+      <button id="approve" class="primary" disabled>授权配对</button>
+    </div>
+  </div>
+  <div id="proof">
+    <div>公钥指纹 · Ed25519 / SHA-256</div>
+    <code id="fingerprint"></code>
+    <p class="muted">在客户端 agent-ws 目录运行 <code>.venv/bin/python -B control.py fingerprint</code>，逐组核对完整指纹。</p>
+    <label id="verify"><input id="checked" type="checkbox">我已在客户端核对，指纹完全一致</label>
+  </div>
+</aside>
 <main class="wrap">
 <section>
-  <div class="head row"><h1><svg viewBox="0 0 24 24"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m17 3 4 4-10 10-5 1 1-5zM15 5l4 4"/></svg>发送任务</h1><button class="textBtn" id="reset">重置表单</button></div>
+  <div class="head row"><h1><svg viewBox="0 0 24 24"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m17 3 4 4-10 10-5 1 1-5zM15 5l4 4"/></svg>发送任务</h1><div class="row"><button class="textBtn" id="inventory" hidden>上报清单</button><button class="textBtn" id="reset">重置表单</button></div></div>
   <form id="form" autocomplete="off">
     <div><label for="id">任务 ID</label><div class="field"><input class="mono" id="id" maxlength="96" pattern="[a-zA-Z0-9_.:\-]{1,96}" required title="仅支持字母、数字、下划线、冒号、点和连字符"><button type="button" id="regen" title="生成新 ID" aria-label="生成新 ID"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5"/></svg></button></div></div>
-    <div><label for="workspace">工作空间<small>可选</small></label><input id="workspace" placeholder="本机项目绝对路径，留空使用无项目聊天"></div>
+    <div><label for="workspace">工作空间<small>可选</small></label><input id="workspace" list="paths" placeholder="本机项目绝对路径，留空使用无项目聊天"><datalist id="paths"></datalist></div>
     <div><label for="threadId">会话 ID<small>可选</small></label><input id="threadId" placeholder="留空新建会话，填入 ID 继续聊天"></div>
     <div class="pair">
-      <div><label for="model">模型</label><input id="model" list="models" placeholder="Codex 默认"><datalist id="models"><option value="gpt-6.3-astra"></datalist></div>
+      <div><label for="model">模型</label><input id="model" list="models" placeholder="Codex 默认"><datalist id="models"></datalist></div>
       <div><label for="thinking">推理等级</label><select id="thinking"><option value="">自动</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option><option>ultra</option></select></div>
     </div>
     <div class="message"><div class="row"><label for="prompt">消息内容</label><button type="button" id="sample" class="textBtn">填入示例</button></div>
@@ -197,8 +226,24 @@ function task() {
   }
   return obj
 }
+let registration
+function showInventory(value) {
+  registration = value
+  $('inventory').hidden = !value
+  for (const [id,rows,key] of [['paths',value?.workspaces,'path'],['models',value?.capabilities,'model']]) {
+    const options = Array.isArray(rows) ? rows.filter(r=>typeof r?.[key]==='string').map(r=>new Option(r[key],r[key])) : []
+    $(id).replaceChildren(...options)
+  }
+  check()
+}
 function check() {
   const t = task()
+  const catalog = registration?.capabilities
+  const levels = Array.isArray(catalog) && catalog.find(c=>c?.model===t.model)?.levels
+  for (const option of $('thinking').options) {
+    option.disabled = !!option.value && Array.isArray(levels) && !levels.includes(option.value)
+  }
+  $('thinking').setCustomValidity($('thinking').selectedOptions[0]?.disabled ? '该模型未上报此等级，请重新选择' : '')
   const bytes = new TextEncoder().encode(t.prompt).length
   $('bytes').textContent = bytes.toLocaleString('en-US') + ' / 65,536 字节'
   $('bytes').className = bytes > 65536 ? 'error' : ''
@@ -258,8 +303,8 @@ function paint() {
   $('stats').textContent = jobs.size ? '已结束 '+finished+'  ·  等待中 '+(jobs.size-finished) : '尚未发送任务'
   if (!jobs.size) {
     const empty = $('empty').content.cloneNode(true)
-    empty.querySelector('h2').textContent = online ? (tab==='tasks'?'发送第一条消息':'等待通信记录') : '等待 Codex 连接'
-    empty.querySelector('p').textContent = online ? (tab==='tasks'?'直接发送预填的测试消息，查看 Codex 的回复。':'发送后可在这里展开查看每一条 JSON 消息。') : ($('offline').hidden ? '请在 Codex 计划任务中运行「WebSocket 工作空间任务调度」。连接后即可发送。':'请启动本地模拟服务。')
+    empty.querySelector('h2').textContent = online ? (tab==='tasks'?'发送第一条消息':'等待通信记录') : trust?.status==='pending' ? '请先核对执行端身份' : '等待 Codex 连接'
+    empty.querySelector('p').textContent = online ? (tab==='tasks'?'直接发送预填的测试消息，查看 Codex 的回复。':'发送后可在这里展开查看每一条 JSON 消息。') : trust?.status==='pending' ? '配对成功后可发送任务并查看清单。' : ($('offline').hidden ? '请在 Codex 计划任务中运行「WebSocket 工作空间任务调度」。连接后即可发送。':'请启动本地模拟服务。')
     feed.replaceChildren(empty)
     return
   }
@@ -273,7 +318,9 @@ function paint() {
 }
 function setStatus(ok, label) {
   online = ok
-  $('state').textContent = label || (ok ? 'Codex 已连接' : '等待 Codex')
+  if (!ok) showInventory(null)
+  const stateLabel = {pending:'待信任',confirming:'待确认',authenticating:'正在验签',revoked:'已撤销',rejected:'已拒绝'}
+  $('state').textContent = label || (ok ? 'Codex 已连接' : stateLabel[trust?.status] || '等待 Codex')
   $('state').className = ok ? 'on' : ''
   check()
   if (!jobs.size) paint()
@@ -296,15 +343,53 @@ function add(event) {
   else job[p.type] = p
   logs.push(event)
 }
+let trust
+function updateTrust(value) {
+  trust = value
+  const status = value?.status || 'idle'
+  $('pairing').hidden = status === 'idle'
+  $('agent').textContent = value?.agentId || ''
+  $('fingerprint').textContent = value?.fingerprint || ''
+  const labels = {pending:'待信任 · 请核对指纹', confirming:'已授权 · 等待客户端签名确认',
+    authenticating:'重连验签中', trusted:'已信任', rejected:'已拒绝', revoked:'已撤销', cancelled:'已取消'}
+  $('trustState').textContent = labels[status] || ''
+  $('checked').checked = false
+  $('approve').disabled = true
+  $('details').textContent = '查看指纹'
+  $('details').hidden = status === 'pending'
+  $('proof').hidden = $('verify').hidden = $('approve').hidden = $('reject').hidden = status !== 'pending'
+  $('cancel').hidden = status !== 'confirming'
+  $('revoke').hidden = status !== 'trusted'
+  $('review').hidden = !['rejected','revoked'].includes(status)
+}
+$('checked').onchange = () => $('approve').disabled = !$('checked').checked
+$('details').onclick = () => {
+  $('proof').hidden = !$('proof').hidden
+  $('details').textContent = $('proof').hidden ? '查看指纹' : '收起指纹'
+}
+for (const action of ['approve','reject','cancel','revoke','review']) {
+  $(action).onclick = () => {
+    const selected = trust
+    if (action === 'approve' && !$('checked').checked) return
+    if (action === 'revoke' && !confirm('撤销后立即断开连接，停止新任务。恢复需重新核对指纹。')) return
+    if (selected && socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({type:'trust',action,revision:selected.revision,fingerprint:selected.fingerprint}))
+  }
+}
 function connect() {
   socket = new WebSocket('ws://'+location.host+'/panel')
   socket.onmessage = e => {
     const msg = JSON.parse(e.data)
+    if (msg.type === 'snapshot' || msg.type === 'status') updateTrust(msg.trust)
     if (msg.type === 'snapshot') {
       jobs.clear()
       logs.length = 0
       for (const event of msg.events.sort((a,b)=>a.time.localeCompare(b.time))) add(event)
+      showInventory(msg.registration)
       setStatus(msg.online)
+    } else if (msg.type === 'register') {
+      showInventory(msg)
+      return
     } else if (msg.type === 'status') {
       setStatus(msg.online)
       return
@@ -322,6 +407,7 @@ function connect() {
   socket.onclose = () => {
     if (pending) note('连接中断，请先核对任务记录，避免重复发送。')
     pending = ''
+    updateTrust(null)
     setStatus(false,'服务重连中')
     $('offline').hidden = false
     setTimeout(connect,2000)
@@ -347,7 +433,13 @@ $('prompt').onkeydown = e => {
 $('reset').onclick = () => { form.reset(); $('id').value = nowId(); check() }
 $('sample').onclick = () => { $('prompt').value = $('prompt').defaultValue; check() }
 $('regen').onclick = () => { $('id').value = nowId(); check() }
-$('preview').onclick = () => { $('json').textContent = pretty(task()); $('dialog').showModal() }
+function preview(title,data) {
+  $('dialog').querySelector('h2').textContent = title
+  $('json').textContent = pretty(data)
+  $('dialog').showModal()
+}
+$('preview').onclick = () => preview('发送内容',task())
+$('inventory').onclick = () => preview('执行端上报清单',registration)
 $('close').onclick = () => $('dialog').close()
 $('copy').onclick = e => copy($('json').textContent,e.currentTarget)
 $('tasksTab').onclick = () => { tab='tasks'; paint() }

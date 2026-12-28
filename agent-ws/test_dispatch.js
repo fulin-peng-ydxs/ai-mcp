@@ -128,3 +128,58 @@ async function testLookup() {
   console.log('RECOVERY PASS')
 }
 testLookup()
+
+// 只有取得监听权且 MCP 已开启上报时才查询项目，失败与空清单必须区分。
+async function testInventory() {
+  const local = {hostId:'local', projectKind:'local', projectId:'p', path:'/project', rootPaths:['/project','/extra']}
+  const reports = []
+  let reads = 0
+  const fake = {
+    mcp__agent_ws__heartbeat:()=>response({state:'ready',seconds:60}),
+    mcp__agent_ws__wait_for_message:()=>response({state:'exit'}),
+    mcp__codex_app__list_projects() {
+      reads++
+      if (reads===2) throw Error('projects unavailable')
+      return response({projects:reads===1 ? [
+        local, {...local,projectId:'second'}, {...local,hostId:'remote'},
+        {...local,projectKind:'remote'}, {...local,path:'relative'}
+      ] : []})
+    },
+    mcp__agent_ws__refresh_inventory(args) {
+      reports.push(args)
+      return response({state:'updated'})
+    }
+  }
+  await run(fake)
+  assert.equal(reads,0)
+  fake.mcp__agent_ws__heartbeat=()=>response({state:'ready',seconds:60,reportSeconds:300})
+  const owner='test'
+  for (let i=0;i<3;i++) await run(fake,{owner})
+  assert.deepEqual(reports,[{owner,paths:['/project','/project']},{owner},{owner,paths:[]}])
+  console.log('INVENTORY PASS')
+}
+testInventory()
+
+// 领取后、真正调用桌面之前断线，MCP 已经原位重排。不得新建聊天或提前结束任务。
+async function testLostConnection() {
+  let offered = false, intents = 0, chats = 0, finishes = 0
+  const fake = {
+    mcp__agent_ws__heartbeat:()=>response({state:'ready',seconds:60,recoverable:true}),
+    mcp__agent_ws__wait_for_message() {
+      if (offered) return response({state:'exit'})
+      offered = true
+      return response({state:'candidate',job:{id:'retry',prompt:'test'}})
+    },
+    mcp__agent_ws__claim_task:()=>response({state:'claimed'}),
+    mcp__agent_ws__begin_dispatch() {
+      intents++
+      return response({state:'deferred'})
+    },
+    mcp__codex_app__create_thread() { chats++ },
+    mcp__agent_ws__finish() { finishes++ }
+  }
+  assert.deepEqual(await run(fake),{state:'exit',count:0})
+  assert.deepEqual([intents,chats,finishes],[1,0,0])
+  console.log('DISCONNECT PASS')
+}
+testLostConnection()
